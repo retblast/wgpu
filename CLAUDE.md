@@ -1,3 +1,45 @@
+# Working on this wgpu fork
+
+This is a local fork of `gfx-rs/wgpu`, kept for GPUI's DMA-BUF texture
+import. It is not published yet: `origin` points at
+`retblast/wgpu`, which does not exist on GitHub until the fork is
+created. Until then, work stays local and nothing is pushed.
+
+## Fork branches
+
+- `main` mirrors upstream `trunk` and is fast-forwarded by the weekly
+  sync workflow. Do not put fork work on `main`.
+- `meniscus` carries fork-specific work. It is currently based on the
+  `v31.0.1` release, the version pinned by GPUI's `Cargo.lock`.
+  Commit fork-specific work to `meniscus` only.
+- The weekly sync workflow (`.github/workflows/sync-upstream.yml`)
+  fast-forwards `main` onto `upstream/trunk` and opens a PR rebasing
+  `meniscus` onto `upstream/trunk`. That PR is never auto-merged:
+  rebasing onto trunk moves past v31.0.1, so GPUI must be repinned to
+  the new `meniscus` revision and the DMA-BUF patch re-verified
+  against the new wgpu before merging. If the rebase conflicts, the
+  workflow opens an issue instead.
+
+## Why this fork exists
+
+GPUI needs to import externally produced DMA-BUF textures without a
+CPU copy. `wgpu-hal` already has internal DMA-BUF import
+(`texture_from_dmabuf_fd` on Vulkan and GLES), but wgpu 31 exposes
+no public entry point for it. The fork's job is to expose that
+existing HAL capability through `wgpu::Device` with a typed error,
+and nothing more. Do not implement DMA-BUF import by driving Vulkan
+(ash) from GPUI: GPUI cannot reach wgpu's device handle, so that
+would mean a second Vulkan pipeline.
+
+Keep the patch minimal and feature-gated: one import entry point,
+one error type, no behavior changes elsewhere. Prefer an upstream
+PR exposing the same HAL method; this fork is the fallback, and it
+should be retired if upstream lands it.
+
+Consumers pin a specific `meniscus` revision. Do not float the pin.
+
+---
+
 # wgpu Project Structure
 
 wgpu is a GPU API written in pure rust. Changes of any significance need to apply across the stack.
