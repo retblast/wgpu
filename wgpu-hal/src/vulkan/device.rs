@@ -729,6 +729,11 @@ impl super::Device {
         unsafe { self.shared.export_semaphore_sync_fd(semaphore) }
     }
 
+    /// # Safety
+    ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
+    ///
     /// Submits a wait on an imported Linux `sync_file` fd on the device queue
     /// and waits up to `timeout_ns` (`None` waits forever) for the wait fence.
     ///
@@ -817,6 +822,11 @@ impl super::Device {
         }
     }
 
+    /// # Safety
+    ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
+    ///
     /// Signals a temporary exportable semaphore on the device queue and
     /// exports it as a Linux `sync_file` fd. The caller owns the returned fd.
     /// Requires `VK_KHR_external_semaphore_fd`.
@@ -825,6 +835,10 @@ impl super::Device {
         if self.shared.extension_fns.external_semaphore_fd.is_none() {
             return Err(crate::DeviceError::Unexpected);
         }
+
+        // Reap any previously pending waits that have since signaled.
+        self.shared.reap_pending_sync_fd_waits();
+
         let mut export_info = vk::ExportSemaphoreCreateInfo::default()
             .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
         let create_info = vk::SemaphoreCreateInfo::default().push_next(&mut export_info);
@@ -834,16 +848,37 @@ impl super::Device {
                 .create_semaphore(&create_info, None)
                 .map_err(super::map_host_device_oom_err)?
         };
-        let result = unsafe {
+        let fence = match unsafe {
+            self.shared
+                .raw
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+        } {
+            Ok(fence) => fence,
+            Err(err) => {
+                unsafe { self.shared.raw.destroy_semaphore(semaphore, None) };
+                return Err(super::map_host_device_oom_err(err));
+            }
+        };
+        if let Err(err) = unsafe {
             let submit_info =
                 vk::SubmitInfo::default().signal_semaphores(core::slice::from_ref(&semaphore));
             self.shared
                 .raw
-                .queue_submit(self.shared.raw_queue, &[submit_info], vk::Fence::null())
-                .map_err(super::map_host_device_oom_err)
-                .and_then(|_| self.export_semaphore_sync_fd(semaphore))
-        };
-        unsafe { self.shared.raw.destroy_semaphore(semaphore, None) };
+                .queue_submit(self.shared.raw_queue, &[submit_info], fence)
+        } {
+            unsafe {
+                self.shared.raw.destroy_fence(fence, None);
+                self.shared.raw.destroy_semaphore(semaphore, None);
+            }
+            return Err(super::map_host_device_oom_err(err));
+        }
+        // The submission is in flight, so retain both objects until signaled
+        // to avoid destroying an in-flight semaphore/fence.
+        let result = unsafe { self.export_semaphore_sync_fd(semaphore) };
+        self.shared
+            .pending_sync_fd_waits
+            .lock()
+            .push((fence, semaphore));
         result
     }
 

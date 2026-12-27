@@ -303,6 +303,9 @@ impl Queue {
     ///
     /// `fd` must be a valid `sync_file` fd.
     ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
+    ///
     /// Waits on a Linux `sync_file` fd (Unix, Vulkan only). On success, the
     /// backend consumes `fd`; on failure, `fd` is closed.
     #[cfg(all(wgpu_core, unix))]
@@ -317,6 +320,9 @@ impl Queue {
     /// # Safety
     ///
     /// This creates and signals a temporary semaphore on the device queue.
+    ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
     ///
     /// Exports a Linux `sync_file` fd for queue completion (Unix, Vulkan
     /// only). The caller owns the returned fd.
