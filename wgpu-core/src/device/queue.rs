@@ -1928,6 +1928,49 @@ impl Queue {
         Ok(submit_index)
     }
 
+    /// # Safety
+    ///
+    /// `fd` must be a valid `sync_file` fd.
+    ///
+    /// Waits on a Linux `sync_file` fd (Unix, Vulkan only). On success,
+    /// the backend consumes `fd`; on failure, `fd` is closed. Returns
+    /// `Ok(false)` on timeout.
+    #[cfg(unix)]
+    pub unsafe fn wait_sync_fd(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        timeout_ns: Option<u64>,
+    ) -> Result<bool, SyncFdError> {
+        #[cfg(feature = "vulkan")]
+        {
+            if let Some(hal_device) = unsafe { self.device.clone().as_hal::<hal::vulkan::Api>() } {
+                return unsafe { hal_device.wait_sync_fd(fd, timeout_ns) }
+                    .map_err(|e| SyncFdError::Device(DeviceError::from_hal(e)));
+            }
+        }
+        let _ = (fd, timeout_ns);
+        Err(SyncFdError::Unsupported)
+    }
+
+    /// # Safety
+    ///
+    /// This creates and signals a temporary semaphore on the device queue.
+    ///
+    /// Exports a Linux `sync_file` fd for queue completion (Unix, Vulkan
+    /// only). The caller owns the returned fd. Requires
+    /// `VK_KHR_external_semaphore_fd`.
+    #[cfg(unix)]
+    pub unsafe fn export_sync_fd(&self) -> Result<std::os::unix::io::OwnedFd, SyncFdError> {
+        #[cfg(feature = "vulkan")]
+        {
+            if let Some(hal_device) = unsafe { self.device.clone().as_hal::<hal::vulkan::Api>() } {
+                return unsafe { hal_device.export_sync_fd() }
+                    .map_err(|e| SyncFdError::Device(DeviceError::from_hal(e)));
+            }
+        }
+        Err(SyncFdError::Unsupported)
+    }
+
     pub fn submit(&self, command_buffers: &[Arc<CommandBuffer>]) -> Option<SubmissionIndex> {
         match self.submit_inner(command_buffers) {
             Ok(submit_index) => Some(submit_index),
@@ -2337,4 +2380,47 @@ fn validate_command_buffer(
         }
     }
     Ok(())
+}
+
+/// Error returned by [`Queue::wait_sync_fd`] and [`Queue::export_sync_fd`].
+#[derive(Debug)]
+pub enum SyncFdError {
+    Unsupported,
+    Device(DeviceError),
+}
+
+impl core::fmt::Display for SyncFdError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unsupported => write!(f, "sync_file fd support is unavailable on this backend"),
+            Self::Device(e) => write!(f, "device error: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for SyncFdError {}
+
+impl WebGpuError for SyncFdError {
+    fn webgpu_error_type(&self) -> ErrorType {
+        match self {
+            Self::Device(e) => e.webgpu_error_type(),
+            Self::Unsupported => ErrorType::Internal,
+        }
+    }
+}
+
+#[cfg(test)]
+mod sync_fd_tests {
+    use super::*;
+
+    #[test]
+    fn sync_fd_error_display_and_type() {
+        assert_eq!(
+            SyncFdError::Unsupported.webgpu_error_type(),
+            ErrorType::Internal
+        );
+        assert!(
+            alloc::string::ToString::to_string(&SyncFdError::Unsupported).contains("sync_file")
+        );
+    }
 }

@@ -1689,17 +1689,33 @@ impl Device {
         Ok(texture)
     }
 
+    /// Queries the DRM format modifiers supported for `format` on the active
+    /// backend. Returns an empty vector if the backend or driver does not
+    /// expose modifier queries.
+    #[cfg(unix)]
+    pub fn query_dmabuf_format_modifiers(self: &Arc<Self>, format: TextureFormat) -> Vec<u64> {
+        #[cfg(feature = "vulkan")]
+        {
+            if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::vulkan::Api>() } {
+                return hal_device.query_dmabuf_format_modifiers(format);
+            }
+        }
+
+        let _ = format;
+        Vec::new()
+    }
+
     /// Imports a DMA-BUF as a texture, bypassing CPU pixel copies.
     ///
-    /// Currently only supports the Vulkan backend. On other backends,
-    /// returns an invalid texture with a [`CreateTextureError::Device`]
-    /// error.
+    /// Supports Vulkan and GLES backends on Unix. Returns a typed
+    /// [`DmabufImportError`] if the backend, extension, format, descriptor, or
+    /// driver rejects the import.
     ///
     /// # Safety
     ///
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
-    /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
+    /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
     #[cfg(unix)]
     pub unsafe fn create_texture_from_dmabuf(
         self: &Arc<Self>,
@@ -1708,18 +1724,18 @@ impl Device {
         drm_modifier: u64,
         stride: u64,
         offset: u64,
-    ) -> (Arc<Texture>, Option<resource::CreateTextureError>) {
+    ) -> Result<Arc<Texture>, DmabufImportError> {
         profiling::scope!("Device::create_texture_from_dmabuf");
+
+        validate_dmabuf_descriptor(desc, &[DmabufPlane { offset, stride }])?;
 
         #[cfg(feature = "vulkan")]
         {
-            if let Some(hal_device) =
-                unsafe { self.clone().as_hal::<hal::vulkan::Api>() }
-            {
+            if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::vulkan::Api>() } {
                 return unsafe {
                     Self::create_texture_from_dmabuf_vulkan(
                         self,
-                        &*hal_device,
+                        &hal_device,
                         fd,
                         desc,
                         drm_modifier,
@@ -1730,13 +1746,114 @@ impl Device {
             }
         }
 
-        let texture = Texture::invalid(self, desc);
-        (
-            texture,
-            Some(resource::CreateTextureError::Device(
-                DeviceError::Lost,
-            )),
-        )
+        #[cfg(feature = "gles")]
+        {
+            if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::gles::Api>() } {
+                return unsafe {
+                    Self::create_texture_from_dmabuf_gles(
+                        self,
+                        &hal_device,
+                        fd,
+                        desc,
+                        drm_modifier,
+                        stride,
+                        offset,
+                    )
+                };
+            }
+        }
+
+        let _ = (fd, drm_modifier, stride, offset);
+        Err(DmabufImportError::UnsupportedBackend)
+    }
+
+    /// # Safety
+    ///
+    /// `fd` must be a valid DMA-BUF fd matching `desc`; `planes` must match the layout.
+    ///
+    /// Imports a multi-plane DMA-BUF. On success, the backend takes ownership
+    /// of `fd`; on failure, `fd` is closed. GLES supports only one plane.
+    #[cfg(unix)]
+    pub unsafe fn create_texture_from_dmabuf_planes(
+        self: &Arc<Self>,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &resource::TextureDescriptor,
+        drm_modifier: u64,
+        planes: &[DmabufPlane],
+    ) -> Result<Arc<Texture>, DmabufImportError> {
+        validate_dmabuf_descriptor(desc, planes)?;
+        #[cfg(feature = "vulkan")]
+        {
+            if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::vulkan::Api>() } {
+                let tuples: Vec<(u64, u64)> = planes.iter().map(|p| (p.offset, p.stride)).collect();
+                return unsafe {
+                    Self::create_texture_from_dmabuf_planes_vulkan(
+                        self,
+                        &hal_device,
+                        fd,
+                        desc,
+                        drm_modifier,
+                        &tuples,
+                    )
+                };
+            }
+        }
+        #[cfg(feature = "gles")]
+        {
+            if planes.len() > 1 {
+                return Err(DmabufImportError::InvalidDescriptor(
+                    "GLES DMA-BUF import supports only a single plane",
+                ));
+            }
+            if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::gles::Api>() } {
+                return unsafe {
+                    Self::create_texture_from_dmabuf_gles(
+                        self,
+                        &hal_device,
+                        fd,
+                        desc,
+                        drm_modifier,
+                        planes[0].stride,
+                        planes[0].offset,
+                    )
+                };
+            }
+        }
+        let _ = (fd, drm_modifier, planes);
+        Err(DmabufImportError::UnsupportedBackend)
+    }
+
+    #[cfg(all(unix, feature = "vulkan"))]
+    unsafe fn create_texture_from_dmabuf_planes_vulkan(
+        self: &Arc<Self>,
+        device: &hal::vulkan::Device,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &resource::TextureDescriptor,
+        drm_modifier: u64,
+        planes: &[(u64, u64)],
+    ) -> Result<Arc<Texture>, DmabufImportError> {
+        let hal_desc = hal::TextureDescriptor {
+            label: desc.label.as_deref(),
+            size: desc.size,
+            mip_level_count: desc.mip_level_count,
+            sample_count: desc.sample_count,
+            dimension: desc.dimension,
+            format: desc.format,
+            usage: conv::map_texture_usage(
+                desc.usage,
+                desc.format.into(),
+                wgt::TextureFormatFeatureFlags::empty(),
+            ),
+            memory_flags: hal::MemoryFlags::empty(),
+            view_formats: Vec::new(),
+            texture_binding_view_dimension: None,
+        };
+        let hal_texture =
+            unsafe { device.texture_from_dmabuf_fd_planes(fd, &hal_desc, drm_modifier, planes) }
+                .map_err(|e| DmabufImportError::Device(DeviceError::from_hal(e)))?;
+        let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
+        self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::UNINITIALIZED, true)
+            .map_err(DmabufImportError::CreateTexture)
     }
 
     /// # Safety
@@ -1752,8 +1869,7 @@ impl Device {
         drm_modifier: u64,
         stride: u64,
         offset: u64,
-    ) -> (Arc<Texture>, Option<resource::CreateTextureError>) {
-        // Convert the resource texture descriptor to the hal texture descriptor.
+    ) -> Result<Arc<Texture>, DmabufImportError> {
         let hal_desc = hal::TextureDescriptor {
             label: desc.label.as_deref(),
             size: desc.size,
@@ -1771,32 +1887,73 @@ impl Device {
             texture_binding_view_dimension: None,
         };
 
-        let hal_texture = match unsafe {
-            device.texture_from_dmabuf_fd(fd, &hal_desc, drm_modifier, stride, offset)
-        } {
-            Ok(texture) => texture,
-            Err(e) => {
-                let texture = Texture::invalid(self, desc);
-                return (
-                    texture,
-                    Some(resource::CreateTextureError::Device(
-                        DeviceError::from_hal(e),
-                    )),
-                );
-            }
-        };
+        let hal_texture =
+            unsafe { device.texture_from_dmabuf_fd(fd, &hal_desc, drm_modifier, stride, offset) }
+                .map_err(|e| DmabufImportError::Device(DeviceError::from_hal(e)))?;
 
         let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
-        match unsafe {
-            self.create_texture_from_hal_inner(
-                hal_texture,
-                desc,
-                wgt::TextureUses::UNINITIALIZED,
-                true,
-            )
-        } {
-            Ok(texture) => (texture, None),
-            Err(e) => (Texture::invalid(self, desc), Some(e)),
+        self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::UNINITIALIZED, true)
+            .map_err(DmabufImportError::CreateTexture)
+    }
+
+    #[cfg(all(unix, feature = "gles"))]
+    unsafe fn create_texture_from_dmabuf_gles(
+        self: &Arc<Self>,
+        device: &hal::gles::Device,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &resource::TextureDescriptor,
+        drm_modifier: u64,
+        stride: u64,
+        offset: u64,
+    ) -> Result<Arc<Texture>, DmabufImportError> {
+        let drm_format = Self::drm_fourcc_for_format(desc.format)
+            .ok_or(DmabufImportError::UnsupportedFormat(desc.format))?;
+
+        let hal_desc = hal::TextureDescriptor {
+            label: desc.label.as_deref(),
+            size: desc.size,
+            mip_level_count: desc.mip_level_count,
+            sample_count: desc.sample_count,
+            dimension: desc.dimension,
+            format: desc.format,
+            usage: conv::map_texture_usage(
+                desc.usage,
+                desc.format.into(),
+                wgt::TextureFormatFeatureFlags::empty(),
+            ),
+            memory_flags: hal::MemoryFlags::empty(),
+            view_formats: Vec::new(),
+            texture_binding_view_dimension: None,
+        };
+
+        let drm_modifier = if drm_modifier == 0 {
+            None
+        } else {
+            Some(drm_modifier)
+        };
+
+        let hal_texture = unsafe {
+            device.texture_from_dmabuf_fd(fd, &hal_desc, drm_format, drm_modifier, stride, offset)
+        }
+        .map_err(map_gles_dmabuf_error)?;
+
+        let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
+        self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::UNINITIALIZED, true)
+            .map_err(DmabufImportError::CreateTexture)
+    }
+
+    /// Converts a wgpu `TextureFormat` to its little-endian DRM fourcc code
+    /// for single-plane DMA-BUF import. Returns `None` for formats without a
+    /// direct single-plane DRM mapping.
+    pub fn drm_fourcc_for_format(format: TextureFormat) -> Option<u32> {
+        match format {
+            TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => {
+                Some(0x34325241) // DRM_FORMAT_ARGB8888 ('AR24')
+            }
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => {
+                Some(0x34324241) // DRM_FORMAT_ABGR8888 ('AB24')
+            }
+            _ => None,
         }
     }
 
@@ -5907,3 +6064,261 @@ impl Device {
 crate::impl_resource_type!(Device);
 crate::impl_labeled!(Device);
 crate::impl_storage_item!(Device);
+
+/// One plane of a multi-plane DMA-BUF import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmabufPlane {
+    pub offset: u64,
+    pub stride: u64,
+}
+
+pub(crate) fn validate_dmabuf_descriptor(
+    desc: &resource::TextureDescriptor,
+    planes: &[DmabufPlane],
+) -> Result<(), DmabufImportError> {
+    if planes.is_empty() || planes.len() > 4 {
+        return Err(DmabufImportError::InvalidDescriptor(
+            "DMA-BUF import requires between 1 and 4 planes",
+        ));
+    }
+    if desc.dimension != wgt::TextureDimension::D2
+        || desc.size.depth_or_array_layers != 1
+        || desc.mip_level_count != 1
+        || desc.sample_count != 1
+    {
+        return Err(DmabufImportError::InvalidDescriptor(
+            "DMA-BUF import requires a single-layer, single-sampled 2D texture with one mip level",
+        ));
+    }
+    if desc.format.is_multi_planar_format() && planes.len() == 1 {
+        return Err(DmabufImportError::InvalidDescriptor(
+            "multi-planar DMA-BUF import requires more than one plane",
+        ));
+    }
+    Ok(())
+}
+
+/// Error returned by [`Device::create_texture_from_dmabuf`].
+#[derive(Debug)]
+pub enum DmabufImportError {
+    /// The current backend does not support DMA-BUF texture import.
+    UnsupportedBackend,
+    /// The backend lacks an extension or entry point required for DMA-BUF import.
+    MissingExtension(&'static str),
+    /// The texture format has no single-plane DRM fourcc mapping.
+    UnsupportedFormat(TextureFormat),
+    /// The descriptor or layout parameters are invalid for DMA-BUF import.
+    InvalidDescriptor(&'static str),
+    /// The backend device or driver rejected the import.
+    Device(DeviceError),
+    /// A backend-specific import error occurred.
+    Backend(String),
+    /// Creating the wgpu-core texture wrapper failed.
+    CreateTexture(resource::CreateTextureError),
+}
+
+impl fmt::Display for DmabufImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedBackend => write!(f, "backend does not support DMA-BUF import"),
+            Self::MissingExtension(name) => write!(f, "missing required extension: {name}"),
+            Self::UnsupportedFormat(format) => {
+                write!(
+                    f,
+                    "unsupported texture format for DMA-BUF import: {format:?}"
+                )
+            }
+            Self::InvalidDescriptor(msg) => write!(f, "invalid DMA-BUF descriptor: {msg}"),
+            Self::Device(e) => write!(f, "device error: {e}"),
+            Self::Backend(msg) => write!(f, "backend DMA-BUF import error: {msg}"),
+            Self::CreateTexture(e) => write!(f, "texture creation error: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for DmabufImportError {}
+
+impl WebGpuError for DmabufImportError {
+    fn webgpu_error_type(&self) -> wgt::error::ErrorType {
+        match self {
+            Self::Device(e) => e.webgpu_error_type(),
+            Self::CreateTexture(e) => e.webgpu_error_type(),
+            Self::UnsupportedFormat(_) | Self::InvalidDescriptor(_) => {
+                wgt::error::ErrorType::Validation
+            }
+            Self::UnsupportedBackend | Self::MissingExtension(_) | Self::Backend(_) => {
+                wgt::error::ErrorType::Internal
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "gles"))]
+fn map_gles_dmabuf_error(err: hal::gles::ImportTextureError) -> DmabufImportError {
+    match err {
+        hal::gles::ImportTextureError::Device(de) => {
+            DmabufImportError::Device(DeviceError::from_hal(de))
+        }
+        hal::gles::ImportTextureError::UnsupportedTextureDescriptor => {
+            DmabufImportError::InvalidDescriptor(
+                "DMA-BUF GLES import supports only a single-layer, single-sampled 2D texture with one mip level",
+            )
+        }
+        hal::gles::ImportTextureError::ParameterOutOfRange(param) => {
+            DmabufImportError::InvalidDescriptor(param)
+        }
+        hal::gles::ImportTextureError::MissingEglContext => {
+            DmabufImportError::MissingExtension("EGL context")
+        }
+        hal::gles::ImportTextureError::MissingEglDisplay => {
+            DmabufImportError::MissingExtension("EGLDisplay")
+        }
+        hal::gles::ImportTextureError::MissingImageDmaBufImportExtension => {
+            DmabufImportError::MissingExtension("EGL_EXT_image_dma_buf_import")
+        }
+        hal::gles::ImportTextureError::MissingImageDmaBufImportModifiersExtension => {
+            DmabufImportError::MissingExtension("EGL_EXT_image_dma_buf_import_modifiers")
+        }
+        hal::gles::ImportTextureError::MissingEntryPoint(name) => {
+            DmabufImportError::MissingExtension(name)
+        }
+        other @ (hal::gles::ImportTextureError::EglImageCreation(_)
+        | hal::gles::ImportTextureError::EglImageDestruction(_)
+        | hal::gles::ImportTextureError::GlTextureCreation(_)
+        | hal::gles::ImportTextureError::BindAndConfigure { .. }) => {
+            DmabufImportError::Backend(alloc::string::ToString::to_string(&other))
+        }
+    }
+}
+
+#[cfg(test)]
+mod dmabuf_tests {
+    use super::*;
+
+    #[test]
+    fn drm_fourcc_mapping_matches_drm_fourcc_h() {
+        assert_eq!(
+            Device::drm_fourcc_for_format(wgt::TextureFormat::Bgra8Unorm),
+            Some(0x34325241) // 'AR24'
+        );
+        assert_eq!(
+            Device::drm_fourcc_for_format(wgt::TextureFormat::Bgra8UnormSrgb),
+            Some(0x34325241) // 'AR24'
+        );
+        assert_eq!(
+            Device::drm_fourcc_for_format(wgt::TextureFormat::Rgba8Unorm),
+            Some(0x34324241) // 'AB24'
+        );
+        assert_eq!(
+            Device::drm_fourcc_for_format(wgt::TextureFormat::Rgba8UnormSrgb),
+            Some(0x34324241) // 'AB24'
+        );
+        assert_eq!(
+            Device::drm_fourcc_for_format(wgt::TextureFormat::Depth32Float),
+            None
+        );
+    }
+
+    #[test]
+    fn dmabuf_error_types_and_display() {
+        assert_eq!(
+            DmabufImportError::UnsupportedFormat(wgt::TextureFormat::R8Unorm).webgpu_error_type(),
+            wgt::error::ErrorType::Validation
+        );
+        assert_eq!(
+            DmabufImportError::InvalidDescriptor("bad stride").webgpu_error_type(),
+            wgt::error::ErrorType::Validation
+        );
+        assert_eq!(
+            DmabufImportError::UnsupportedBackend.webgpu_error_type(),
+            wgt::error::ErrorType::Internal
+        );
+        assert_eq!(
+            DmabufImportError::MissingExtension("VK_EXT_image_drm_format_modifier")
+                .webgpu_error_type(),
+            wgt::error::ErrorType::Internal
+        );
+        assert!(
+            DmabufImportError::MissingExtension("VK_EXT_image_drm_format_modifier")
+                .to_string()
+                .contains("VK_EXT_image_drm_format_modifier")
+        );
+    }
+
+    fn dmabuf_desc(format: wgt::TextureFormat) -> resource::TextureDescriptor<'static> {
+        resource::TextureDescriptor {
+            label: None,
+            size: wgt::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgt::TextureDimension::D2,
+            format,
+            usage: wgt::TextureUsages::empty(),
+            view_formats: Vec::new(),
+            texture_binding_view_dimension: None,
+        }
+    }
+
+    #[test]
+    fn dmabuf_plane_validation() {
+        let plane = DmabufPlane {
+            offset: 0,
+            stride: 4,
+        };
+        assert!(
+            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::Rgba8Unorm), &[]).is_err()
+        );
+        assert!(
+            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::Rgba8Unorm), &[plane])
+                .is_ok()
+        );
+        assert!(
+            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::NV12), &[plane]).is_err()
+        );
+        assert!(validate_dmabuf_descriptor(
+            &dmabuf_desc(wgt::TextureFormat::NV12),
+            &[plane, plane]
+        )
+        .is_ok());
+        assert!(
+            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::NV12), &[plane; 4]).is_ok()
+        );
+        assert!(
+            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::NV12), &[plane; 5])
+                .is_err()
+        );
+        // Auxiliary modifier planes can give non-multi-planar formats >1 plane.
+        assert!(validate_dmabuf_descriptor(
+            &dmabuf_desc(wgt::TextureFormat::Rgba8Unorm),
+            &[plane, plane]
+        )
+        .is_ok());
+    }
+
+    #[cfg(all(unix, feature = "gles"))]
+    #[test]
+    fn gles_dmabuf_error_mapping() {
+        assert!(matches!(
+            map_gles_dmabuf_error(hal::gles::ImportTextureError::Device(
+                hal::DeviceError::OutOfMemory
+            )),
+            DmabufImportError::Device(DeviceError::OutOfMemory)
+        ));
+        assert!(matches!(
+            map_gles_dmabuf_error(hal::gles::ImportTextureError::MissingImageDmaBufImportExtension),
+            DmabufImportError::MissingExtension("EGL_EXT_image_dma_buf_import")
+        ));
+        assert!(matches!(
+            map_gles_dmabuf_error(hal::gles::ImportTextureError::UnsupportedTextureDescriptor),
+            DmabufImportError::InvalidDescriptor(_)
+        ));
+        assert!(matches!(
+            map_gles_dmabuf_error(hal::gles::ImportTextureError::ParameterOutOfRange("stride")),
+            DmabufImportError::InvalidDescriptor("stride")
+        ));
+    }
+}
