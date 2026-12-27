@@ -34,10 +34,9 @@ To add knowledge, put a Markdown file in `agents/` and list it in
 `agents/README.md`. Keep the guidance agnostic to the coding tool and model.
 <!-- rsuite-agent-layers:end -->
 
-This is a local fork of `gfx-rs/wgpu`, kept for GPUI's DMA-BUF texture
-import. It is not published yet: `origin` points at
-`retblast/wgpu`, which does not exist on GitHub until the fork is
-created. Until then, work stays local and nothing is pushed.
+This is the `retblast/wgpu` fork of `gfx-rs/wgpu`, kept for GPUI's
+DMA-BUF texture import and Wayland external texture/sync support.
+`origin` points at `retblast/wgpu` on GitHub.
 
 ## Fork branches
 
@@ -130,7 +129,7 @@ All changes are expected to pass CI. The commands below are useful local checks,
 - Report every test failure. You may identify a failure as suspected to be unrelated, but do not assume it is unrelated until you validate that conclusion.
 - Do not run tests at the `trunk` revision without explicit permission. A baseline test run can take a while.
 - For more thorough testing, you can run `cargo xtask cts --backend <backend>`. Only do this if you are explicitly asked to run the CTS.
-- Never commit anything without being asked, ever. If you are asked to make a commit, _never_ co-author yourself.
+- Commit verified logical units atomically, matching the R-suite convention. Stage only files belonging to the change and write clean neutral commit messages. _Never_ co-author yourself on commits. Push only when asked or required by the task.
 - Use the WebGPU and WGSL specifications as a reference to determine the correct behavior. Do not assume that a behavior is correct just because the CTS expects it. Use the `webgpu-specs` skill if you need to check either spec.
 
 ### Nextest filters
