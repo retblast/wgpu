@@ -248,6 +248,40 @@ impl CoreDevice {
         CoreTexture { wgpu_texture }
     }
 
+    /// Imports a DMA-BUF as a texture, bypassing CPU pixel copies.
+    ///
+    /// Currently only supports Vulkan and GLES backends on Unix.
+    ///
+    /// # Safety
+    ///
+    /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
+    /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
+    #[cfg(unix)]
+    pub unsafe fn create_texture_from_dmabuf(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &TextureDescriptor<'_>,
+        drm_modifier: u64,
+        stride: u64,
+        offset: u64,
+    ) -> CoreTexture {
+        let descriptor = desc.map_label_and_view_formats(|l| l.map(Borrowed), |v| v.to_vec());
+        let (wgpu_texture, error) = unsafe {
+            self.wgpu_device.create_texture_from_dmabuf(
+                fd,
+                &descriptor,
+                drm_modifier,
+                stride,
+                offset,
+            )
+        };
+        if let Some(cause) = error {
+            self.wgpu_device
+                .handle_error(cause, desc.label, "Device::create_texture_from_dmabuf");
+        }
+        CoreTexture { wgpu_texture }
+    }
+
     /// # Safety
     ///
     /// - `hal_buffer` must be created from `device`.

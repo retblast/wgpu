@@ -1689,6 +1689,117 @@ impl Device {
         Ok(texture)
     }
 
+    /// Imports a DMA-BUF as a texture, bypassing CPU pixel copies.
+    ///
+    /// Currently only supports the Vulkan backend. On other backends,
+    /// returns an invalid texture with a [`CreateTextureError::Device`]
+    /// error.
+    ///
+    /// # Safety
+    ///
+    /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
+    /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
+    /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(unix)]
+    pub unsafe fn create_texture_from_dmabuf(
+        self: &Arc<Self>,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &resource::TextureDescriptor,
+        drm_modifier: u64,
+        stride: u64,
+        offset: u64,
+    ) -> (Arc<Texture>, Option<resource::CreateTextureError>) {
+        profiling::scope!("Device::create_texture_from_dmabuf");
+
+        #[cfg(feature = "vulkan")]
+        {
+            if let Some(hal_device) =
+                unsafe { self.clone().as_hal::<hal::vulkan::Api>() }
+            {
+                return unsafe {
+                    Self::create_texture_from_dmabuf_vulkan(
+                        self,
+                        &*hal_device,
+                        fd,
+                        desc,
+                        drm_modifier,
+                        stride,
+                        offset,
+                    )
+                };
+            }
+        }
+
+        let texture = Texture::invalid(self, desc);
+        (
+            texture,
+            Some(resource::CreateTextureError::Device(
+                DeviceError::Lost,
+            )),
+        )
+    }
+
+    /// # Safety
+    ///
+    /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
+    /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
+    #[cfg(all(unix, feature = "vulkan"))]
+    unsafe fn create_texture_from_dmabuf_vulkan(
+        self: &Arc<Self>,
+        device: &hal::vulkan::Device,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &resource::TextureDescriptor,
+        drm_modifier: u64,
+        stride: u64,
+        offset: u64,
+    ) -> (Arc<Texture>, Option<resource::CreateTextureError>) {
+        // Convert the resource texture descriptor to the hal texture descriptor.
+        let hal_desc = hal::TextureDescriptor {
+            label: desc.label.as_deref(),
+            size: desc.size,
+            mip_level_count: desc.mip_level_count,
+            sample_count: desc.sample_count,
+            dimension: desc.dimension,
+            format: desc.format,
+            usage: conv::map_texture_usage(
+                desc.usage,
+                desc.format.into(),
+                wgt::TextureFormatFeatureFlags::empty(),
+            ),
+            memory_flags: hal::MemoryFlags::empty(),
+            view_formats: Vec::new(),
+            texture_binding_view_dimension: None,
+        };
+
+        let hal_texture = match unsafe {
+            device.texture_from_dmabuf_fd(fd, &hal_desc, drm_modifier, stride, offset)
+        } {
+            Ok(texture) => texture,
+            Err(e) => {
+                let texture = Texture::invalid(self, desc);
+                return (
+                    texture,
+                    Some(resource::CreateTextureError::Device(
+                        DeviceError::from_hal(e),
+                    )),
+                );
+            }
+        };
+
+        let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
+        match unsafe {
+            self.create_texture_from_hal_inner(
+                hal_texture,
+                desc,
+                wgt::TextureUses::UNINITIALIZED,
+                true,
+            )
+        } {
+            Ok(texture) => (texture, None),
+            Err(e) => (Texture::invalid(self, desc), Some(e)),
+        }
+    }
+
     /// # Safety
     ///
     /// - `hal_buffer` must have been created on this device.

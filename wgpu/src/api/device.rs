@@ -406,6 +406,35 @@ impl Device {
         }
     }
 
+    /// Imports a DMA-BUF as a texture, bypassing CPU pixel copies.
+    ///
+    /// Currently only supports the Vulkan backend on Unix. On other
+    /// backends, returns an invalid [`Texture`] (check with
+    /// [`Texture::as_core`]).
+    ///
+    /// # Safety
+    ///
+    /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
+    /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
+    /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(all(wgpu_core, unix))]
+    pub unsafe fn create_texture_from_dmabuf(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &TextureDescriptor<'_>,
+        drm_modifier: u64,
+        stride: u64,
+        offset: u64,
+    ) -> Texture {
+        let core_device = self.inner.as_core();
+        let texture = unsafe {
+            core_device.create_texture_from_dmabuf(fd, desc, drm_modifier, stride, offset)
+        };
+        Texture {
+            inner: texture.into(),
+        }
+    }
+
     /// Wraps a foreign [`webgpu::GpuTexture`] (e.g. a canvas `getCurrentTexture()` result)
     /// as a [`Texture`] without any copy.
     ///
