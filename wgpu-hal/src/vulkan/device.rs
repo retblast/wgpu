@@ -8,7 +8,9 @@ use core::{
 };
 
 use arrayvec::ArrayVec;
-use ash::{ext, khr, vk};
+#[cfg(unix)]
+use ash::khr;
+use ash::{ext, vk};
 use hashbrown::hash_map::Entry;
 use wgpu_sync::{Mutex, RwLock};
 

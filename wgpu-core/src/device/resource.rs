@@ -6072,6 +6072,7 @@ pub struct DmabufPlane {
     pub stride: u64,
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn validate_dmabuf_descriptor(
     desc: &resource::TextureDescriptor,
     planes: &[DmabufPlane],
@@ -6198,23 +6199,23 @@ mod dmabuf_tests {
     #[test]
     fn drm_fourcc_mapping_matches_drm_fourcc_h() {
         assert_eq!(
-            Device::drm_fourcc_for_format(wgt::TextureFormat::Bgra8Unorm),
+            Device::drm_fourcc_for_format(TextureFormat::Bgra8Unorm),
             Some(0x34325241) // 'AR24'
         );
         assert_eq!(
-            Device::drm_fourcc_for_format(wgt::TextureFormat::Bgra8UnormSrgb),
+            Device::drm_fourcc_for_format(TextureFormat::Bgra8UnormSrgb),
             Some(0x34325241) // 'AR24'
         );
         assert_eq!(
-            Device::drm_fourcc_for_format(wgt::TextureFormat::Rgba8Unorm),
+            Device::drm_fourcc_for_format(TextureFormat::Rgba8Unorm),
             Some(0x34324241) // 'AB24'
         );
         assert_eq!(
-            Device::drm_fourcc_for_format(wgt::TextureFormat::Rgba8UnormSrgb),
+            Device::drm_fourcc_for_format(TextureFormat::Rgba8UnormSrgb),
             Some(0x34324241) // 'AB24'
         );
         assert_eq!(
-            Device::drm_fourcc_for_format(wgt::TextureFormat::Depth32Float),
+            Device::drm_fourcc_for_format(TextureFormat::Depth32Float),
             None
         );
     }
@@ -6222,7 +6223,7 @@ mod dmabuf_tests {
     #[test]
     fn dmabuf_error_types_and_display() {
         assert_eq!(
-            DmabufImportError::UnsupportedFormat(wgt::TextureFormat::R8Unorm).webgpu_error_type(),
+            DmabufImportError::UnsupportedFormat(TextureFormat::R8Unorm).webgpu_error_type(),
             wgt::error::ErrorType::Validation
         );
         assert_eq!(
@@ -6245,7 +6246,7 @@ mod dmabuf_tests {
         );
     }
 
-    fn dmabuf_desc(format: wgt::TextureFormat) -> resource::TextureDescriptor<'static> {
+    fn dmabuf_desc(format: TextureFormat) -> resource::TextureDescriptor<'static> {
         resource::TextureDescriptor {
             label: None,
             size: wgt::Extent3d {
@@ -6269,31 +6270,21 @@ mod dmabuf_tests {
             offset: 0,
             stride: 4,
         };
+        assert!(validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::Rgba8Unorm), &[]).is_err());
         assert!(
-            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::Rgba8Unorm), &[]).is_err()
+            validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::Rgba8Unorm), &[plane]).is_ok()
         );
+        assert!(validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::NV12), &[plane]).is_err());
         assert!(
-            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::Rgba8Unorm), &[plane])
-                .is_ok()
+            validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::NV12), &[plane, plane]).is_ok()
         );
+        assert!(validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::NV12), &[plane; 4]).is_ok());
         assert!(
-            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::NV12), &[plane]).is_err()
-        );
-        assert!(validate_dmabuf_descriptor(
-            &dmabuf_desc(wgt::TextureFormat::NV12),
-            &[plane, plane]
-        )
-        .is_ok());
-        assert!(
-            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::NV12), &[plane; 4]).is_ok()
-        );
-        assert!(
-            validate_dmabuf_descriptor(&dmabuf_desc(wgt::TextureFormat::NV12), &[plane; 5])
-                .is_err()
+            validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::NV12), &[plane; 5]).is_err()
         );
         // Auxiliary modifier planes can give non-multi-planar formats >1 plane.
         assert!(validate_dmabuf_descriptor(
-            &dmabuf_desc(wgt::TextureFormat::Rgba8Unorm),
+            &dmabuf_desc(TextureFormat::Rgba8Unorm),
             &[plane, plane]
         )
         .is_ok());
