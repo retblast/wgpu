@@ -250,13 +250,14 @@ impl CoreDevice {
 
     /// Imports a DMA-BUF as a texture, bypassing CPU pixel copies.
     ///
-    /// Currently only supports Vulkan and GLES backends on Unix.
+    /// Supports Vulkan and GLES backends on Unix.
     ///
     /// # Safety
     ///
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
-    #[cfg(unix)]
+    /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(all(unix, native))]
     pub unsafe fn create_texture_from_dmabuf(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -264,9 +265,9 @@ impl CoreDevice {
         drm_modifier: u64,
         stride: u64,
         offset: u64,
-    ) -> CoreTexture {
+    ) -> Result<CoreTexture, wgc::device::DmabufImportError> {
         let descriptor = desc.map_label_and_view_formats(|l| l.map(Borrowed), |v| v.to_vec());
-        let (wgpu_texture, error) = unsafe {
+        let wgpu_texture = unsafe {
             self.wgpu_device.create_texture_from_dmabuf(
                 fd,
                 &descriptor,
@@ -274,12 +275,44 @@ impl CoreDevice {
                 stride,
                 offset,
             )
-        };
-        if let Some(cause) = error {
-            self.wgpu_device
-                .handle_error(cause, desc.label, "Device::create_texture_from_dmabuf");
-        }
-        CoreTexture { wgpu_texture }
+        }?;
+        Ok(CoreTexture { wgpu_texture })
+    }
+
+    /// Imports a multi-plane DMA-BUF as a texture, bypassing CPU pixel copies.
+    ///
+    /// Supports Vulkan (1-4 planes) and GLES (1 plane) on Unix.
+    ///
+    /// # Safety
+    ///
+    /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
+    /// - `drm_modifier` and `planes` must match the DMA-BUF layout
+    /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(all(unix, native))]
+    pub unsafe fn create_texture_from_dmabuf_planes(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &crate::TextureDescriptor<'_>,
+        drm_modifier: u64,
+        planes: &[wgc::device::DmabufPlane],
+    ) -> Result<CoreTexture, wgc::device::DmabufImportError> {
+        let descriptor = desc.map_label_and_view_formats(|l| l.map(Borrowed), |v| v.to_vec());
+        let wgpu_texture = unsafe {
+            self.wgpu_device.create_texture_from_dmabuf_planes(
+                fd,
+                &descriptor,
+                drm_modifier,
+                planes,
+            )
+        }?;
+        Ok(CoreTexture { wgpu_texture })
+    }
+
+    /// Queries the DRM format modifiers supported for `format` on the active
+    /// backend. Returns an empty vector if unavailable.
+    #[cfg(all(unix, native))]
+    pub fn query_dmabuf_format_modifiers(&self, format: wgt::TextureFormat) -> Vec<u64> {
+        self.wgpu_device.query_dmabuf_format_modifiers(format)
     }
 
     /// # Safety
@@ -574,6 +607,22 @@ impl CoreQueue {
 
     pub(crate) fn as_core(&self) -> Arc<wgc::device::queue::Queue> {
         self.wgpu_queue.clone()
+    }
+
+    #[cfg(all(unix, native))]
+    pub unsafe fn wait_sync_fd(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        timeout_ns: Option<u64>,
+    ) -> Result<bool, wgc::device::queue::SyncFdError> {
+        unsafe { self.wgpu_queue.wait_sync_fd(fd, timeout_ns) }
+    }
+
+    #[cfg(all(unix, native))]
+    pub unsafe fn export_sync_fd(
+        &self,
+    ) -> Result<std::os::unix::io::OwnedFd, wgc::device::queue::SyncFdError> {
+        unsafe { self.wgpu_queue.export_sync_fd() }
     }
 }
 

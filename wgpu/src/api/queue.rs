@@ -299,6 +299,40 @@ impl Queue {
         index.map(|index| SubmissionIndex { index })
     }
 
+    /// # Safety
+    ///
+    /// `fd` must be a valid `sync_file` fd.
+    ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
+    ///
+    /// Waits on a Linux `sync_file` fd (Unix, Vulkan only). On success, the
+    /// backend consumes `fd`; on failure, `fd` is closed.
+    #[cfg(all(wgpu_core, unix, native))]
+    pub unsafe fn wait_sync_fd(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        timeout_ns: Option<u64>,
+    ) -> Result<bool, wgc::device::queue::SyncFdError> {
+        unsafe { self.inner.as_core().wait_sync_fd(fd, timeout_ns) }
+    }
+
+    /// # Safety
+    ///
+    /// This creates and signals a temporary semaphore on the device queue.
+    ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
+    ///
+    /// Exports a Linux `sync_file` fd for queue completion (Unix, Vulkan
+    /// only). The caller owns the returned fd.
+    #[cfg(all(wgpu_core, unix, native))]
+    pub unsafe fn export_sync_fd(
+        &self,
+    ) -> Result<std::os::unix::io::OwnedFd, wgc::device::queue::SyncFdError> {
+        unsafe { self.inner.as_core().export_sync_fd() }
+    }
+
     /// Gets the amount of nanoseconds each tick of a timestamp query represents.
     ///
     /// Returns zero if timestamp queries are unsupported.

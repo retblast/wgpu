@@ -8,6 +8,8 @@ use core::{
 };
 
 use arrayvec::ArrayVec;
+#[cfg(all(unix, native))]
+use ash::khr;
 use ash::{ext, vk};
 use hashbrown::hash_map::Entry;
 use wgpu_sync::{Mutex, RwLock};
@@ -586,7 +588,7 @@ impl super::Device {
     /// - On success, Vulkan takes ownership of the file descriptor. On failure,
     ///   the file descriptor is closed.
     /// - The `drm_modifier`, `stride`, and `offset` must match the DMA-buf layout
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn texture_from_dmabuf_fd(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -594,6 +596,24 @@ impl super::Device {
         drm_modifier: u64,
         stride: u64,
         offset: u64,
+    ) -> Result<super::Texture, crate::DeviceError> {
+        unsafe { self.texture_from_dmabuf_fd_planes(fd, desc, drm_modifier, &[(offset, stride)]) }
+    }
+
+    /// Imports a multi-plane DMA-BUF. `planes` are `(offset, stride)` per plane.
+    ///
+    /// # Safety
+    ///
+    /// Same as [`Self::texture_from_dmabuf_fd`], plus `planes` must match the
+    /// DMA-BUF layout and the number of planes implied by `desc.format`.
+    /// On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(all(unix, native))]
+    pub unsafe fn texture_from_dmabuf_fd_planes(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &crate::TextureDescriptor,
+        drm_modifier: u64,
+        planes: &[(u64, u64)],
     ) -> Result<super::Texture, crate::DeviceError> {
         use std::os::unix::io::IntoRawFd;
 
@@ -621,16 +641,22 @@ impl super::Device {
         let mut external_memory_image_info = vk::ExternalMemoryImageCreateInfo::default()
             .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
 
-        let plane_layout = vk::SubresourceLayout {
-            offset,
-            row_pitch: stride,
-            size: 0,
-            array_pitch: 0,
-            depth_pitch: 0,
-        };
+        if planes.is_empty() || planes.len() > 4 {
+            return Err(crate::DeviceError::Unexpected);
+        }
+        let plane_layouts: Vec<vk::SubresourceLayout> = planes
+            .iter()
+            .map(|&(offset, stride)| vk::SubresourceLayout {
+                offset,
+                row_pitch: stride,
+                size: 0,
+                array_pitch: 0,
+                depth_pitch: 0,
+            })
+            .collect();
         let mut drm_modifier_info = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
             .drm_format_modifier(drm_modifier)
-            .plane_layouts(core::slice::from_ref(&plane_layout));
+            .plane_layouts(&plane_layouts);
 
         let image = self.create_image_without_memory_with_tiling(
             desc,
@@ -667,14 +693,205 @@ impl super::Device {
         }
     }
 
+    /// Queries the DRM format modifiers supported for `format` when
+    /// `VK_EXT_image_drm_format_modifier` is enabled.
+    #[cfg(all(unix, native))]
+    pub fn query_dmabuf_format_modifiers(&self, format: wgt::TextureFormat) -> Vec<u64> {
+        self.shared.query_dmabuf_format_modifiers(format)
+    }
+
+    /// Imports a Linux `sync_file` fd into a binary `semaphore` with
+    /// `VK_SEMAPHORE_IMPORT_TEMPORARY_BIT`.
+    ///
+    /// # Safety
+    ///
+    /// - `semaphore` must be a valid binary semaphore created on this device.
+    /// - `fd` must be a valid `sync_file` file descriptor.
+    /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(all(unix, native))]
+    pub unsafe fn import_semaphore_sync_fd(
+        &self,
+        semaphore: vk::Semaphore,
+        fd: std::os::unix::io::OwnedFd,
+    ) -> Result<(), crate::DeviceError> {
+        unsafe { self.shared.import_semaphore_sync_fd(semaphore, fd) }
+    }
+
+    /// Exports a Linux `sync_file` fd from a binary `semaphore`.
+    ///
+    /// # Safety
+    ///
+    /// - `semaphore` must be a valid binary semaphore created on this device
+    ///   with `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` export support.
+    #[cfg(all(unix, native))]
+    pub unsafe fn export_semaphore_sync_fd(
+        &self,
+        semaphore: vk::Semaphore,
+    ) -> Result<std::os::unix::io::OwnedFd, crate::DeviceError> {
+        unsafe { self.shared.export_semaphore_sync_fd(semaphore) }
+    }
+
+    /// # Safety
+    ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
+    ///
+    /// Submits a wait on an imported Linux `sync_file` fd on the device queue
+    /// and waits up to `timeout_ns` (`None` waits forever) for the wait fence.
+    ///
+    /// On success, Vulkan has consumed `fd`. On failure, `fd` is closed.
+    /// Returns `Ok(false)` on timeout; in-flight synchronization objects are
+    /// retained until signaled. Requires `VK_KHR_external_semaphore_fd`.
+    #[cfg(all(unix, native))]
+    pub unsafe fn wait_sync_fd(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        timeout_ns: Option<u64>,
+    ) -> Result<bool, crate::DeviceError> {
+        if self.shared.extension_fns.external_semaphore_fd.is_none() {
+            return Err(crate::DeviceError::Unexpected);
+        }
+
+        // Reap any previously timed-out waits that have since signaled.
+        self.shared.reap_pending_sync_fd_waits();
+
+        let semaphore = unsafe {
+            self.shared
+                .raw
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(super::map_host_device_oom_err)?
+        };
+        if let Err(err) = unsafe { self.import_semaphore_sync_fd(semaphore, fd) } {
+            unsafe { self.shared.raw.destroy_semaphore(semaphore, None) };
+            return Err(err);
+        }
+
+        let fence = match unsafe {
+            self.shared
+                .raw
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+        } {
+            Ok(fence) => fence,
+            Err(err) => {
+                unsafe { self.shared.raw.destroy_semaphore(semaphore, None) };
+                return Err(super::map_host_device_oom_err(err));
+            }
+        };
+
+        let wait_stages = [vk::PipelineStageFlags::ALL_COMMANDS];
+        let submit_info = vk::SubmitInfo::default()
+            .wait_semaphores(core::slice::from_ref(&semaphore))
+            .wait_dst_stage_mask(&wait_stages);
+        if let Err(err) = unsafe {
+            self.shared
+                .raw
+                .queue_submit(self.shared.raw_queue, &[submit_info], fence)
+        } {
+            unsafe {
+                self.shared.raw.destroy_fence(fence, None);
+                self.shared.raw.destroy_semaphore(semaphore, None);
+            }
+            return Err(super::map_host_device_oom_err(err));
+        }
+
+        match unsafe {
+            self.shared
+                .raw
+                .wait_for_fences(&[fence], true, timeout_ns.unwrap_or(u64::MAX))
+        } {
+            Ok(()) => {
+                unsafe {
+                    self.shared.raw.destroy_fence(fence, None);
+                    self.shared.raw.destroy_semaphore(semaphore, None);
+                }
+                Ok(true)
+            }
+            Err(vk::Result::TIMEOUT) => {
+                // Keep in-flight objects alive until signaled to avoid UB.
+                self.shared
+                    .pending_sync_fd_waits
+                    .lock()
+                    .push((fence, semaphore));
+                Ok(false)
+            }
+            Err(err) => {
+                self.shared
+                    .pending_sync_fd_waits
+                    .lock()
+                    .push((fence, semaphore));
+                Err(super::map_host_device_oom_err(err))
+            }
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The caller must ensure no concurrent queue submission occurs on the
+    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
+    ///
+    /// Signals a temporary exportable semaphore on the device queue and
+    /// exports it as a Linux `sync_file` fd. The caller owns the returned fd.
+    /// Requires `VK_KHR_external_semaphore_fd`.
+    #[cfg(all(unix, native))]
+    pub unsafe fn export_sync_fd(&self) -> Result<std::os::unix::io::OwnedFd, crate::DeviceError> {
+        if self.shared.extension_fns.external_semaphore_fd.is_none() {
+            return Err(crate::DeviceError::Unexpected);
+        }
+
+        // Reap any previously pending waits that have since signaled.
+        self.shared.reap_pending_sync_fd_waits();
+
+        let mut export_info = vk::ExportSemaphoreCreateInfo::default()
+            .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+        let create_info = vk::SemaphoreCreateInfo::default().push_next(&mut export_info);
+        let semaphore = unsafe {
+            self.shared
+                .raw
+                .create_semaphore(&create_info, None)
+                .map_err(super::map_host_device_oom_err)?
+        };
+        let fence = match unsafe {
+            self.shared
+                .raw
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+        } {
+            Ok(fence) => fence,
+            Err(err) => {
+                unsafe { self.shared.raw.destroy_semaphore(semaphore, None) };
+                return Err(super::map_host_device_oom_err(err));
+            }
+        };
+        if let Err(err) = unsafe {
+            let submit_info =
+                vk::SubmitInfo::default().signal_semaphores(core::slice::from_ref(&semaphore));
+            self.shared
+                .raw
+                .queue_submit(self.shared.raw_queue, &[submit_info], fence)
+        } {
+            unsafe {
+                self.shared.raw.destroy_fence(fence, None);
+                self.shared.raw.destroy_semaphore(semaphore, None);
+            }
+            return Err(super::map_host_device_oom_err(err));
+        }
+        // The submission is in flight, so retain both objects until signaled
+        // to avoid destroying an in-flight semaphore/fence.
+        let result = unsafe { self.export_semaphore_sync_fd(semaphore) };
+        self.shared
+            .pending_sync_fd_waits
+            .lock()
+            .push((fence, semaphore));
+        result
+    }
+
     /// Import DMA-buf memory and bind it to the image.
     ///
     /// On failure, the raw fd is closed (if not yet consumed by Vulkan) and the
     /// caller is responsible for destroying the VkImage.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     fn import_dmabuf_memory(
         &self,
-        external_memory_fd_fn: &ash::khr::external_memory_fd::Device,
+        external_memory_fd_fn: &khr::external_memory_fd::Device,
         fd_raw: i32,
         image: vk::Image,
         requirements: &vk::MemoryRequirements,
@@ -3299,6 +3516,152 @@ impl super::DeviceShared {
         unsafe { ext.import_semaphore_win32_handle(&import_info) }
             .map_err(super::map_host_device_oom_err)?;
         Ok(())
+    }
+
+    /// Queries the DRM format modifiers supported for `format` when
+    /// `VK_EXT_image_drm_format_modifier` is enabled.
+    ///
+    /// Returns an empty vector if the extension is not enabled or `format` has
+    /// no corresponding Vulkan format.
+    #[cfg(all(unix, native))]
+    pub fn query_dmabuf_format_modifiers(&self, format: wgt::TextureFormat) -> Vec<u64> {
+        if !self
+            .enabled_extensions
+            .contains(&ext::image_drm_format_modifier::NAME)
+        {
+            return Vec::new();
+        }
+
+        let vk_format = self.private_caps.map_texture_format(format);
+        if vk_format == vk::Format::UNDEFINED {
+            return Vec::new();
+        }
+
+        let mut modifier_list = vk::DrmFormatModifierPropertiesListEXT::default();
+        let mut format_props = vk::FormatProperties2::default().push_next(&mut modifier_list);
+        unsafe {
+            self.instance.raw.get_physical_device_format_properties2(
+                self.physical_device,
+                vk_format,
+                &mut format_props,
+            );
+        }
+
+        let count = modifier_list.drm_format_modifier_count as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+
+        let mut modifiers = vec![vk::DrmFormatModifierPropertiesEXT::default(); count];
+        let mut modifier_list = vk::DrmFormatModifierPropertiesListEXT::default()
+            .drm_format_modifier_properties(&mut modifiers);
+        let mut format_props = vk::FormatProperties2::default().push_next(&mut modifier_list);
+        unsafe {
+            self.instance.raw.get_physical_device_format_properties2(
+                self.physical_device,
+                vk_format,
+                &mut format_props,
+            );
+        }
+
+        let count = modifier_list.drm_format_modifier_count as usize;
+        modifiers
+            .into_iter()
+            .take(count)
+            .map(|m| m.drm_format_modifier)
+            .collect()
+    }
+
+    /// Imports a Linux `sync_file` fd into a binary `semaphore` with
+    /// `VK_SEMAPHORE_IMPORT_TEMPORARY_BIT`.
+    ///
+    /// # Safety
+    ///
+    /// - `semaphore` must be a valid binary semaphore created on this device.
+    /// - `fd` must be a valid `sync_file` file descriptor (or `-1` equivalent).
+    /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(all(unix, native))]
+    pub unsafe fn import_semaphore_sync_fd(
+        &self,
+        semaphore: vk::Semaphore,
+        fd: std::os::unix::io::OwnedFd,
+    ) -> Result<(), crate::DeviceError> {
+        use std::os::unix::io::{FromRawFd as _, IntoRawFd as _};
+
+        let ext = self
+            .extension_fns
+            .external_semaphore_fd
+            .as_ref()
+            .ok_or_else(|| {
+                log::error!("Vulkan driver does not support VK_KHR_external_semaphore_fd");
+                crate::DeviceError::Unexpected
+            })?;
+
+        let raw_fd = fd.into_raw_fd();
+        let import_info = vk::ImportSemaphoreFdInfoKHR::default()
+            .semaphore(semaphore)
+            .flags(vk::SemaphoreImportFlags::TEMPORARY)
+            .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
+            .fd(raw_fd);
+
+        let result = unsafe { ext.import_semaphore_fd(&import_info) };
+        if let Err(err) = result {
+            // Vulkan only takes ownership of `raw_fd` on success.
+            drop(unsafe { std::os::unix::io::OwnedFd::from_raw_fd(raw_fd) });
+            return Err(super::map_host_device_oom_err(err));
+        }
+
+        Ok(())
+    }
+
+    /// Exports a Linux `sync_file` fd from a binary `semaphore`.
+    ///
+    /// # Safety
+    ///
+    /// - `semaphore` must be a valid binary semaphore created on this device
+    ///   with `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` export support.
+    #[cfg(all(unix, native))]
+    pub unsafe fn export_semaphore_sync_fd(
+        &self,
+        semaphore: vk::Semaphore,
+    ) -> Result<std::os::unix::io::OwnedFd, crate::DeviceError> {
+        use std::os::unix::io::FromRawFd as _;
+
+        let ext = self
+            .extension_fns
+            .external_semaphore_fd
+            .as_ref()
+            .ok_or_else(|| {
+                log::error!("Vulkan driver does not support VK_KHR_external_semaphore_fd");
+                crate::DeviceError::Unexpected
+            })?;
+
+        let get_info = vk::SemaphoreGetFdInfoKHR::default()
+            .semaphore(semaphore)
+            .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+
+        let raw_fd =
+            unsafe { ext.get_semaphore_fd(&get_info) }.map_err(super::map_host_device_oom_err)?;
+        if raw_fd < 0 {
+            return Err(crate::DeviceError::Unexpected);
+        }
+
+        Ok(unsafe { std::os::unix::io::OwnedFd::from_raw_fd(raw_fd) })
+    }
+
+    #[cfg(all(unix, native))]
+    fn reap_pending_sync_fd_waits(&self) {
+        let mut pending = self.pending_sync_fd_waits.lock();
+        pending.retain(|&(fence, semaphore)| {
+            let signaled = unsafe { self.raw.get_fence_status(fence) }.unwrap_or(false);
+            if signaled {
+                unsafe {
+                    self.raw.destroy_fence(fence, None);
+                    self.raw.destroy_semaphore(semaphore, None);
+                }
+            }
+            !signaled
+        });
     }
     pub(super) fn wait_for_fence(
         &self,

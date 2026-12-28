@@ -29,7 +29,12 @@ mod stage_compiler;
 pub(crate) mod surface_config;
 #[cfg(any(feature = "trace", feature = "replay"))]
 pub mod trace;
-pub use {life::WaitIdleError, resource::Device};
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
+pub use resource::DmabufImportError;
+pub use {
+    life::WaitIdleError,
+    resource::{Device, DmabufPlane},
+};
 
 pub const SHADER_STAGE_COUNT: usize = hal::MAX_CONCURRENT_SHADER_STAGES;
 // Should be large enough for the largest possible texture row. This

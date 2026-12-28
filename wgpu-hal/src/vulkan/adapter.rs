@@ -1545,6 +1545,12 @@ impl PhysicalDeviceProperties {
             extensions.push(khr::external_memory_fd::NAME);
         }
 
+        // Optional `VK_KHR_external_semaphore_fd` (Unix)
+        #[cfg(unix)]
+        if self.supports_extension(khr::external_semaphore_fd::NAME) {
+            extensions.push(khr::external_semaphore_fd::NAME);
+        }
+
         // Optional `VK_EXT_external_memory_dma`
         if self.supports_extension(ext::external_memory_dma_buf::NAME) {
             extensions.push(ext::external_memory_dma_buf::NAME);
@@ -2987,6 +2993,16 @@ impl super::Adapter {
             } else {
                 None
             };
+        #[cfg(all(unix, native))]
+        let external_semaphore_fd_fn =
+            if enabled_extensions.contains(&khr::external_semaphore_fd::NAME) {
+                Some(khr::external_semaphore_fd::Device::new(
+                    &self.instance.raw,
+                    &raw_device,
+                ))
+            } else {
+                None
+            };
 
         let naga_options = {
             use naga::back::spv;
@@ -3261,6 +3277,8 @@ impl super::Adapter {
                 external_memory_fd: external_memory_fd_fn,
                 external_memory_win32: external_memory_win32_fn,
                 external_semaphore_win32: external_semaphore_win32_fn,
+                #[cfg(all(unix, native))]
+                external_semaphore_fd: external_semaphore_fd_fn,
             },
             pipeline_cache_validation_key,
             vendor_id: self.phd_capabilities.properties.vendor_id,
@@ -3277,6 +3295,8 @@ impl super::Adapter {
             texture_identity_factory: super::ResourceIdentityFactory::new(),
             texture_view_identity_factory: super::ResourceIdentityFactory::new(),
             empty_descriptor_set_layout,
+            #[cfg(all(unix, native))]
+            pending_sync_fd_waits: Mutex::new(Vec::new()),
             #[cfg(windows)]
             dxgi_interop: wgpu_sync::OnceCell::new(),
         });

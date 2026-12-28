@@ -408,16 +408,15 @@ impl Device {
 
     /// Imports a DMA-BUF as a texture, bypassing CPU pixel copies.
     ///
-    /// Currently only supports the Vulkan backend on Unix. On other
-    /// backends, returns an invalid [`Texture`] (check with
-    /// [`Texture::as_core`]).
+    /// Supports Vulkan and GLES backends on Unix. Returns a typed
+    /// [`wgc::device::DmabufImportError`] if import fails.
     ///
     /// # Safety
     ///
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
-    /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(all(wgpu_core, unix))]
+    /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
+    #[cfg(all(wgpu_core, unix, native))]
     pub unsafe fn create_texture_from_dmabuf(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -425,14 +424,45 @@ impl Device {
         drm_modifier: u64,
         stride: u64,
         offset: u64,
-    ) -> Texture {
+    ) -> Result<Texture, wgc::device::DmabufImportError> {
         let core_device = self.inner.as_core();
         let texture = unsafe {
             core_device.create_texture_from_dmabuf(fd, desc, drm_modifier, stride, offset)
-        };
-        Texture {
+        }?;
+        Ok(Texture {
             inner: texture.into(),
-        }
+        })
+    }
+
+    /// # Safety
+    ///
+    /// `fd` must be a valid DMA-BUF fd matching `desc`; `planes` must match the layout.
+    ///
+    /// Imports a multi-plane DMA-BUF. On success, the backend takes
+    /// ownership of `fd`; on failure, `fd` is closed.
+    #[cfg(all(wgpu_core, unix, native))]
+    pub unsafe fn create_texture_from_dmabuf_planes(
+        &self,
+        fd: std::os::unix::io::OwnedFd,
+        desc: &TextureDescriptor<'_>,
+        drm_modifier: u64,
+        planes: &[wgc::device::DmabufPlane],
+    ) -> Result<Texture, wgc::device::DmabufImportError> {
+        let texture = unsafe {
+            self.inner
+                .as_core()
+                .create_texture_from_dmabuf_planes(fd, desc, drm_modifier, planes)
+        }?;
+        Ok(Texture {
+            inner: texture.into(),
+        })
+    }
+
+    /// Queries the DRM format modifiers supported for `format` on the active
+    /// backend. Returns an empty vector if unavailable.
+    #[cfg(all(wgpu_core, unix, native))]
+    pub fn query_dmabuf_format_modifiers(&self, format: TextureFormat) -> alloc::vec::Vec<u64> {
+        self.inner.as_core().query_dmabuf_format_modifiers(format)
     }
 
     /// Wraps a foreign [`webgpu::GpuTexture`] (e.g. a canvas `getCurrentTexture()` result)
