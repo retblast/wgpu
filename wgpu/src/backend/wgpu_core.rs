@@ -257,7 +257,7 @@ impl CoreDevice {
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
     /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn create_texture_from_dmabuf(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -288,7 +288,7 @@ impl CoreDevice {
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier` and `planes` must match the DMA-BUF layout
     /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn create_texture_from_dmabuf_planes(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -310,7 +310,7 @@ impl CoreDevice {
 
     /// Queries the DRM format modifiers supported for `format` on the active
     /// backend. Returns an empty vector if unavailable.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub fn query_dmabuf_format_modifiers(&self, format: wgt::TextureFormat) -> Vec<u64> {
         self.wgpu_device.query_dmabuf_format_modifiers(format)
     }
@@ -609,7 +609,7 @@ impl CoreQueue {
         self.wgpu_queue.clone()
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn wait_sync_fd(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -618,7 +618,7 @@ impl CoreQueue {
         unsafe { self.wgpu_queue.wait_sync_fd(fd, timeout_ns) }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn export_sync_fd(
         &self,
     ) -> Result<std::os::unix::io::OwnedFd, wgc::device::queue::SyncFdError> {

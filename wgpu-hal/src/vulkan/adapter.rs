@@ -2993,7 +2993,7 @@ impl super::Adapter {
             } else {
                 None
             };
-        #[cfg(unix)]
+        #[cfg(all(unix, native))]
         let external_semaphore_fd_fn =
             if enabled_extensions.contains(&khr::external_semaphore_fd::NAME) {
                 Some(khr::external_semaphore_fd::Device::new(
@@ -3277,7 +3277,7 @@ impl super::Adapter {
                 external_memory_fd: external_memory_fd_fn,
                 external_memory_win32: external_memory_win32_fn,
                 external_semaphore_win32: external_semaphore_win32_fn,
-                #[cfg(unix)]
+                #[cfg(all(unix, native))]
                 external_semaphore_fd: external_semaphore_fd_fn,
             },
             pipeline_cache_validation_key,
@@ -3295,7 +3295,7 @@ impl super::Adapter {
             texture_identity_factory: super::ResourceIdentityFactory::new(),
             texture_view_identity_factory: super::ResourceIdentityFactory::new(),
             empty_descriptor_set_layout,
-            #[cfg(unix)]
+            #[cfg(all(unix, native))]
             pending_sync_fd_waits: Mutex::new(Vec::new()),
             #[cfg(windows)]
             dxgi_interop: wgpu_sync::OnceCell::new(),

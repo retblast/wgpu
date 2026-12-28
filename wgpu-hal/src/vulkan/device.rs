@@ -8,7 +8,7 @@ use core::{
 };
 
 use arrayvec::ArrayVec;
-#[cfg(unix)]
+#[cfg(all(unix, native))]
 use ash::khr;
 use ash::{ext, vk};
 use hashbrown::hash_map::Entry;
@@ -588,7 +588,7 @@ impl super::Device {
     /// - On success, Vulkan takes ownership of the file descriptor. On failure,
     ///   the file descriptor is closed.
     /// - The `drm_modifier`, `stride`, and `offset` must match the DMA-buf layout
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn texture_from_dmabuf_fd(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -607,7 +607,7 @@ impl super::Device {
     /// Same as [`Self::texture_from_dmabuf_fd`], plus `planes` must match the
     /// DMA-BUF layout and the number of planes implied by `desc.format`.
     /// On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn texture_from_dmabuf_fd_planes(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -695,7 +695,7 @@ impl super::Device {
 
     /// Queries the DRM format modifiers supported for `format` when
     /// `VK_EXT_image_drm_format_modifier` is enabled.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub fn query_dmabuf_format_modifiers(&self, format: wgt::TextureFormat) -> Vec<u64> {
         self.shared.query_dmabuf_format_modifiers(format)
     }
@@ -708,7 +708,7 @@ impl super::Device {
     /// - `semaphore` must be a valid binary semaphore created on this device.
     /// - `fd` must be a valid `sync_file` file descriptor.
     /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn import_semaphore_sync_fd(
         &self,
         semaphore: vk::Semaphore,
@@ -723,7 +723,7 @@ impl super::Device {
     ///
     /// - `semaphore` must be a valid binary semaphore created on this device
     ///   with `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` export support.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn export_semaphore_sync_fd(
         &self,
         semaphore: vk::Semaphore,
@@ -742,7 +742,7 @@ impl super::Device {
     /// On success, Vulkan has consumed `fd`. On failure, `fd` is closed.
     /// Returns `Ok(false)` on timeout; in-flight synchronization objects are
     /// retained until signaled. Requires `VK_KHR_external_semaphore_fd`.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn wait_sync_fd(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -832,7 +832,7 @@ impl super::Device {
     /// Signals a temporary exportable semaphore on the device queue and
     /// exports it as a Linux `sync_file` fd. The caller owns the returned fd.
     /// Requires `VK_KHR_external_semaphore_fd`.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn export_sync_fd(&self) -> Result<std::os::unix::io::OwnedFd, crate::DeviceError> {
         if self.shared.extension_fns.external_semaphore_fd.is_none() {
             return Err(crate::DeviceError::Unexpected);
@@ -888,7 +888,7 @@ impl super::Device {
     ///
     /// On failure, the raw fd is closed (if not yet consumed by Vulkan) and the
     /// caller is responsible for destroying the VkImage.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     fn import_dmabuf_memory(
         &self,
         external_memory_fd_fn: &khr::external_memory_fd::Device,
@@ -3523,7 +3523,7 @@ impl super::DeviceShared {
     ///
     /// Returns an empty vector if the extension is not enabled or `format` has
     /// no corresponding Vulkan format.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub fn query_dmabuf_format_modifiers(&self, format: wgt::TextureFormat) -> Vec<u64> {
         if !self
             .enabled_extensions
@@ -3580,7 +3580,7 @@ impl super::DeviceShared {
     /// - `semaphore` must be a valid binary semaphore created on this device.
     /// - `fd` must be a valid `sync_file` file descriptor (or `-1` equivalent).
     /// - On success, Vulkan takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn import_semaphore_sync_fd(
         &self,
         semaphore: vk::Semaphore,
@@ -3620,7 +3620,7 @@ impl super::DeviceShared {
     ///
     /// - `semaphore` must be a valid binary semaphore created on this device
     ///   with `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` export support.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pub unsafe fn export_semaphore_sync_fd(
         &self,
         semaphore: vk::Semaphore,
@@ -3649,7 +3649,7 @@ impl super::DeviceShared {
         Ok(unsafe { std::os::unix::io::OwnedFd::from_raw_fd(raw_fd) })
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     fn reap_pending_sync_fd_waits(&self) {
         let mut pending = self.pending_sync_fd_waits.lock();
         pending.retain(|&(fence, semaphore)| {

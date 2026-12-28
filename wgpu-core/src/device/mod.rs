@@ -29,9 +29,11 @@ mod stage_compiler;
 pub(crate) mod surface_config;
 #[cfg(any(feature = "trace", feature = "replay"))]
 pub mod trace;
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
+pub use resource::DmabufImportError;
 pub use {
     life::WaitIdleError,
-    resource::{Device, DmabufImportError, DmabufPlane},
+    resource::{Device, DmabufPlane},
 };
 
 pub const SHADER_STAGE_COUNT: usize = hal::MAX_CONCURRENT_SHADER_STAGES;

@@ -308,7 +308,7 @@ impl Queue {
     ///
     /// Waits on a Linux `sync_file` fd (Unix, Vulkan only). On success, the
     /// backend consumes `fd`; on failure, `fd` is closed.
-    #[cfg(all(wgpu_core, unix))]
+    #[cfg(all(wgpu_core, unix, native))]
     pub unsafe fn wait_sync_fd(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -326,7 +326,7 @@ impl Queue {
     ///
     /// Exports a Linux `sync_file` fd for queue completion (Unix, Vulkan
     /// only). The caller owns the returned fd.
-    #[cfg(all(wgpu_core, unix))]
+    #[cfg(all(wgpu_core, unix, native))]
     pub unsafe fn export_sync_fd(
         &self,
     ) -> Result<std::os::unix::io::OwnedFd, wgc::device::queue::SyncFdError> {

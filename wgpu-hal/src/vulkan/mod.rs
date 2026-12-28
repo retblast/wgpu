@@ -435,7 +435,7 @@ struct DeviceExtensionFunctions {
     external_memory_win32: Option<khr::external_memory_win32::Device>,
     #[cfg_attr(not(windows), allow(dead_code))]
     external_semaphore_win32: Option<khr::external_semaphore_win32::Device>,
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     external_semaphore_fd: Option<khr::external_semaphore_fd::Device>,
 }
 
@@ -688,7 +688,7 @@ struct DeviceShared {
 
     /// Pending `(fence, semaphore)` pairs from timed-out `wait_sync_fd` calls
     /// kept alive until their fence signals.
-    #[cfg(unix)]
+    #[cfg(all(unix, native))]
     pending_sync_fd_waits: Mutex<Vec<(vk::Fence, vk::Semaphore)>>,
 
     /// The D3D12 device used for the DXGI interop swapchain, created lazily and shared by all
@@ -710,7 +710,7 @@ impl Drop for DeviceShared {
             self.raw
                 .destroy_descriptor_set_layout(self.empty_descriptor_set_layout, None)
         };
-        #[cfg(unix)]
+        #[cfg(all(unix, native))]
         for (fence, semaphore) in self.pending_sync_fd_waits.lock().drain(..) {
             unsafe {
                 let _ = self.raw.wait_for_fences(&[fence], true, u64::MAX);

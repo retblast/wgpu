@@ -416,7 +416,7 @@ impl Device {
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
     /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(all(wgpu_core, unix))]
+    #[cfg(all(wgpu_core, unix, native))]
     pub unsafe fn create_texture_from_dmabuf(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -440,7 +440,7 @@ impl Device {
     ///
     /// Imports a multi-plane DMA-BUF. On success, the backend takes
     /// ownership of `fd`; on failure, `fd` is closed.
-    #[cfg(all(wgpu_core, unix))]
+    #[cfg(all(wgpu_core, unix, native))]
     pub unsafe fn create_texture_from_dmabuf_planes(
         &self,
         fd: std::os::unix::io::OwnedFd,
@@ -460,7 +460,7 @@ impl Device {
 
     /// Queries the DRM format modifiers supported for `format` on the active
     /// backend. Returns an empty vector if unavailable.
-    #[cfg(all(wgpu_core, unix))]
+    #[cfg(all(wgpu_core, unix, native))]
     pub fn query_dmabuf_format_modifiers(&self, format: TextureFormat) -> alloc::vec::Vec<u64> {
         self.inner.as_core().query_dmabuf_format_modifiers(format)
     }

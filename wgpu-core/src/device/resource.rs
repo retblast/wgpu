@@ -1692,9 +1692,9 @@ impl Device {
     /// Queries the DRM format modifiers supported for `format` on the active
     /// backend. Returns an empty vector if the backend or driver does not
     /// expose modifier queries.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn query_dmabuf_format_modifiers(self: &Arc<Self>, format: TextureFormat) -> Vec<u64> {
-        #[cfg(feature = "vulkan")]
+        #[cfg(vulkan)]
         {
             if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::vulkan::Api>() } {
                 return hal_device.query_dmabuf_format_modifiers(format);
@@ -1716,7 +1716,7 @@ impl Device {
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
     /// - On success, the backend takes ownership of `fd`. On failure, `fd` is closed.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_family = "wasm")))]
     pub unsafe fn create_texture_from_dmabuf(
         self: &Arc<Self>,
         fd: std::os::unix::io::OwnedFd,
@@ -1729,7 +1729,7 @@ impl Device {
 
         validate_dmabuf_descriptor(desc, &[DmabufPlane { offset, stride }])?;
 
-        #[cfg(feature = "vulkan")]
+        #[cfg(vulkan)]
         {
             if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::vulkan::Api>() } {
                 return unsafe {
@@ -1746,7 +1746,7 @@ impl Device {
             }
         }
 
-        #[cfg(feature = "gles")]
+        #[cfg(gles)]
         {
             if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::gles::Api>() } {
                 return unsafe {
@@ -1773,7 +1773,7 @@ impl Device {
     ///
     /// Imports a multi-plane DMA-BUF. On success, the backend takes ownership
     /// of `fd`; on failure, `fd` is closed. GLES supports only one plane.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_family = "wasm")))]
     pub unsafe fn create_texture_from_dmabuf_planes(
         self: &Arc<Self>,
         fd: std::os::unix::io::OwnedFd,
@@ -1782,7 +1782,7 @@ impl Device {
         planes: &[DmabufPlane],
     ) -> Result<Arc<Texture>, DmabufImportError> {
         validate_dmabuf_descriptor(desc, planes)?;
-        #[cfg(feature = "vulkan")]
+        #[cfg(vulkan)]
         {
             if let Some(hal_device) = unsafe { self.clone().as_hal::<hal::vulkan::Api>() } {
                 let tuples: Vec<(u64, u64)> = planes.iter().map(|p| (p.offset, p.stride)).collect();
@@ -1798,7 +1798,7 @@ impl Device {
                 };
             }
         }
-        #[cfg(feature = "gles")]
+        #[cfg(gles)]
         {
             if planes.len() > 1 {
                 return Err(DmabufImportError::InvalidDescriptor(
@@ -1823,7 +1823,7 @@ impl Device {
         Err(DmabufImportError::UnsupportedBackend)
     }
 
-    #[cfg(all(unix, feature = "vulkan"))]
+    #[cfg(all(unix, not(target_family = "wasm"), vulkan))]
     unsafe fn create_texture_from_dmabuf_planes_vulkan(
         self: &Arc<Self>,
         device: &hal::vulkan::Device,
@@ -1860,7 +1860,7 @@ impl Device {
     ///
     /// - `fd` must be a valid DMA-BUF file descriptor matching `desc`
     /// - `drm_modifier`, `stride`, and `offset` must match the DMA-BUF layout
-    #[cfg(all(unix, feature = "vulkan"))]
+    #[cfg(all(unix, not(target_family = "wasm"), vulkan))]
     unsafe fn create_texture_from_dmabuf_vulkan(
         self: &Arc<Self>,
         device: &hal::vulkan::Device,
@@ -1896,7 +1896,7 @@ impl Device {
             .map_err(DmabufImportError::CreateTexture)
     }
 
-    #[cfg(all(unix, feature = "gles"))]
+    #[cfg(all(unix, not(target_family = "wasm"), gles))]
     unsafe fn create_texture_from_dmabuf_gles(
         self: &Arc<Self>,
         device: &hal::gles::Device,
@@ -6072,7 +6072,7 @@ pub struct DmabufPlane {
     pub stride: u64,
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 pub(crate) fn validate_dmabuf_descriptor(
     desc: &resource::TextureDescriptor,
     planes: &[DmabufPlane],
@@ -6100,6 +6100,7 @@ pub(crate) fn validate_dmabuf_descriptor(
 }
 
 /// Error returned by [`Device::create_texture_from_dmabuf`].
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 #[derive(Debug)]
 pub enum DmabufImportError {
     /// The current backend does not support DMA-BUF texture import.
@@ -6118,6 +6119,7 @@ pub enum DmabufImportError {
     CreateTexture(resource::CreateTextureError),
 }
 
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 impl fmt::Display for DmabufImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -6137,8 +6139,10 @@ impl fmt::Display for DmabufImportError {
     }
 }
 
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 impl core::error::Error for DmabufImportError {}
 
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 impl WebGpuError for DmabufImportError {
     fn webgpu_error_type(&self) -> wgt::error::ErrorType {
         match self {
@@ -6154,7 +6158,7 @@ impl WebGpuError for DmabufImportError {
     }
 }
 
-#[cfg(all(unix, feature = "gles"))]
+#[cfg(all(unix, not(target_family = "wasm"), gles))]
 fn map_gles_dmabuf_error(err: hal::gles::ImportTextureError) -> DmabufImportError {
     match err {
         hal::gles::ImportTextureError::Device(de) => {
@@ -6290,7 +6294,7 @@ mod dmabuf_tests {
         .is_ok());
     }
 
-    #[cfg(all(unix, feature = "gles"))]
+    #[cfg(all(unix, not(target_family = "wasm"), gles))]
     #[test]
     fn gles_dmabuf_error_mapping() {
         assert!(matches!(

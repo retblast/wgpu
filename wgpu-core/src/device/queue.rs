@@ -1938,13 +1938,13 @@ impl Queue {
     /// Waits on a Linux `sync_file` fd (Unix, Vulkan only). On success,
     /// the backend consumes `fd`; on failure, `fd` is closed. Returns
     /// `Ok(false)` on timeout.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_family = "wasm")))]
     pub unsafe fn wait_sync_fd(
         &self,
         fd: std::os::unix::io::OwnedFd,
         timeout_ns: Option<u64>,
     ) -> Result<bool, SyncFdError> {
-        #[cfg(feature = "vulkan")]
+        #[cfg(vulkan)]
         {
             if let Some(hal_device) = unsafe { self.device.clone().as_hal::<hal::vulkan::Api>() } {
                 return unsafe { hal_device.wait_sync_fd(fd, timeout_ns) }
@@ -1965,9 +1965,9 @@ impl Queue {
     /// Exports a Linux `sync_file` fd for queue completion (Unix, Vulkan
     /// only). The caller owns the returned fd. Requires
     /// `VK_KHR_external_semaphore_fd`.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_family = "wasm")))]
     pub unsafe fn export_sync_fd(&self) -> Result<std::os::unix::io::OwnedFd, SyncFdError> {
-        #[cfg(feature = "vulkan")]
+        #[cfg(vulkan)]
         {
             if let Some(hal_device) = unsafe { self.device.clone().as_hal::<hal::vulkan::Api>() } {
                 return unsafe { hal_device.export_sync_fd() }
@@ -2389,12 +2389,14 @@ fn validate_command_buffer(
 }
 
 /// Error returned by [`Queue::wait_sync_fd`] and [`Queue::export_sync_fd`].
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 #[derive(Debug)]
 pub enum SyncFdError {
     Unsupported,
     Device(DeviceError),
 }
 
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 impl core::fmt::Display for SyncFdError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -2404,8 +2406,10 @@ impl core::fmt::Display for SyncFdError {
     }
 }
 
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 impl core::error::Error for SyncFdError {}
 
+#[cfg(any(all(unix, not(target_family = "wasm")), test))]
 impl WebGpuError for SyncFdError {
     fn webgpu_error_type(&self) -> ErrorType {
         match self {
