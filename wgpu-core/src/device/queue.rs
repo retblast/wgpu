@@ -1943,7 +1943,6 @@ impl Queue {
     ) -> Result<bool, SyncFdError> {
         #[cfg(vulkan)]
         {
-            use hal::DynResource as _;
             if let Some(hal_queue) = self
                 .raw
                 .as_ref()
@@ -1971,7 +1970,6 @@ impl Queue {
     pub unsafe fn export_sync_fd(&self) -> Result<std::os::unix::io::OwnedFd, SyncFdError> {
         #[cfg(vulkan)]
         {
-            use hal::DynResource as _;
             if let Some(hal_queue) = self
                 .raw
                 .as_ref()

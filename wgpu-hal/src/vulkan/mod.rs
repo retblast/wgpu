@@ -846,6 +846,8 @@ impl fmt::Debug for Queue {
             signal_semaphores: _,
             wait_semaphores: _,
             next_submit_chain: _,
+            #[cfg(all(unix, native))]
+            sync_fd_submit_lock: _,
         } = self;
         f.debug_struct("Queue")
             .field("family_index", family_index)
@@ -857,7 +859,6 @@ impl Queue {
     pub fn as_raw(&self) -> vk::Queue {
         self.raw
     }
-}
 
 /// # Safety
 ///
@@ -888,7 +889,7 @@ pub unsafe fn wait_sync_fd(
         self.device
             .raw
             .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            .map_err(super::map_host_device_oom_err)?
+            .map_err(map_host_device_oom_err)?
     };
     if let Err(err) = unsafe { self.device.import_semaphore_sync_fd(semaphore, fd) } {
         unsafe { self.device.raw.destroy_semaphore(semaphore, None) };
@@ -903,7 +904,7 @@ pub unsafe fn wait_sync_fd(
         Ok(fence) => fence,
         Err(err) => {
             unsafe { self.device.raw.destroy_semaphore(semaphore, None) };
-            return Err(super::map_host_device_oom_err(err));
+            return Err(map_host_device_oom_err(err));
         }
     };
 
@@ -920,7 +921,7 @@ pub unsafe fn wait_sync_fd(
             self.device.raw.destroy_fence(fence, None);
             self.device.raw.destroy_semaphore(semaphore, None);
         }
-        return Err(super::map_host_device_oom_err(err));
+        return Err(map_host_device_oom_err(err));
     }
 
     match unsafe {
@@ -948,7 +949,7 @@ pub unsafe fn wait_sync_fd(
                 .pending_sync_fd_waits
                 .lock()
                 .push((fence, semaphore));
-            Err(super::map_host_device_oom_err(err))
+            Err(map_host_device_oom_err(err))
         }
     }
 }
@@ -980,7 +981,7 @@ pub unsafe fn export_sync_fd(
         self.device
             .raw
             .create_semaphore(&create_info, None)
-            .map_err(super::map_host_device_oom_err)?
+            .map_err(map_host_device_oom_err)?
     };
     let fence = match unsafe {
         self.device
@@ -990,7 +991,7 @@ pub unsafe fn export_sync_fd(
         Ok(fence) => fence,
         Err(err) => {
             unsafe { self.device.raw.destroy_semaphore(semaphore, None) };
-            return Err(super::map_host_device_oom_err(err));
+            return Err(map_host_device_oom_err(err));
         }
     };
     if let Err(err) = unsafe {
@@ -1004,7 +1005,7 @@ pub unsafe fn export_sync_fd(
             self.device.raw.destroy_fence(fence, None);
             self.device.raw.destroy_semaphore(semaphore, None);
         }
-        return Err(super::map_host_device_oom_err(err));
+        return Err(map_host_device_oom_err(err));
     }
     // The submission is in flight, so retain both objects until signaled
     // to avoid destroying an in-flight semaphore/fence. `None` means the
@@ -1015,6 +1016,7 @@ pub unsafe fn export_sync_fd(
         .lock()
         .push((fence, semaphore));
     result
+}
 }
 
 impl Drop for Queue {

@@ -3515,7 +3515,7 @@ impl super::DeviceShared {
     }
 
     #[cfg(all(unix, native))]
-    fn reap_pending_sync_fd_waits(&self) {
+    pub(super) fn reap_pending_sync_fd_waits(&self) {
         let mut pending = self.pending_sync_fd_waits.lock();
         pending.retain(|&(fence, semaphore)| {
             let signaled = unsafe { self.raw.get_fence_status(fence) }.unwrap_or(false);

@@ -1852,8 +1852,8 @@ impl Device {
                 .map_err(|e| DmabufImportError::Device(DeviceError::from_hal(e)))?;
         let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
         // Imported in PREINITIALIZED layout: contents are valid on arrival,
-        // so track the texture as initialized in `desc.usage`, not UNINITIALIZED.
-        self.create_texture_from_hal_inner(hal_texture, desc, desc.usage, true)
+        // so track the texture as initialized in `RESOURCE` rather than UNINITIALIZED.
+        self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::RESOURCE, true)
             .map_err(DmabufImportError::CreateTexture)
     }
 
@@ -1894,8 +1894,8 @@ impl Device {
 
         let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
         // Imported in PREINITIALIZED layout: contents are valid on arrival,
-        // so track the texture as initialized in `desc.usage`, not UNINITIALIZED.
-        self.create_texture_from_hal_inner(hal_texture, desc, desc.usage, true)
+        // so track the texture as initialized in `RESOURCE` rather than UNINITIALIZED.
+        self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::RESOURCE, true)
             .map_err(DmabufImportError::CreateTexture)
     }
 
