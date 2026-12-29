@@ -43,7 +43,7 @@ pub(crate) use pnext_chain::PnextChain;
 use alloc::{boxed::Box, ffi::CString, sync::Arc, vec::Vec};
 use core::{
     borrow::Borrow,
-    ffi::{c_void, CStr},
+    ffi::{CStr, c_void},
     fmt,
     marker::PhantomData,
     mem,
@@ -832,6 +832,8 @@ pub struct Queue {
     ///
     /// Set only through [`Queue::set_next_submit_chain()`].
     next_submit_chain: Mutex<Option<PnextChain>>,
+    #[cfg(all(unix, native))]
+    sync_fd_submit_lock: Mutex<()>,
 }
 
 impl fmt::Debug for Queue {
@@ -855,6 +857,164 @@ impl Queue {
     pub fn as_raw(&self) -> vk::Queue {
         self.raw
     }
+}
+
+/// # Safety
+///
+/// Serialized against other `vkQueueSubmit` calls via this queue's
+/// sync-fd submit lock (VUID-vkQueueSubmit-queue-06447).
+///
+/// Submits a wait on an imported Linux `sync_file` fd on the device queue
+/// and waits up to `timeout_ns` (`None` waits forever) for the wait fence.
+///
+/// On success, Vulkan has consumed `fd`. On failure, `fd` is closed.
+/// Returns `Ok(false)` on timeout; in-flight synchronization objects are
+/// retained until signaled. Requires `VK_KHR_external_semaphore_fd`.
+#[cfg(all(unix, native))]
+pub unsafe fn wait_sync_fd(
+    &self,
+    fd: std::os::unix::io::OwnedFd,
+    timeout_ns: Option<u64>,
+) -> Result<bool, crate::DeviceError> {
+    if self.device.extension_fns.external_semaphore_fd.is_none() {
+        return Err(crate::DeviceError::Unexpected);
+    }
+    let _submit_lock = self.sync_fd_submit_lock.lock();
+
+    // Reap any previously timed-out waits that have since signaled.
+    self.device.reap_pending_sync_fd_waits();
+
+    let semaphore = unsafe {
+        self.device
+            .raw
+            .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+            .map_err(super::map_host_device_oom_err)?
+    };
+    if let Err(err) = unsafe { self.device.import_semaphore_sync_fd(semaphore, fd) } {
+        unsafe { self.device.raw.destroy_semaphore(semaphore, None) };
+        return Err(err);
+    }
+
+    let fence = match unsafe {
+        self.device
+            .raw
+            .create_fence(&vk::FenceCreateInfo::default(), None)
+    } {
+        Ok(fence) => fence,
+        Err(err) => {
+            unsafe { self.device.raw.destroy_semaphore(semaphore, None) };
+            return Err(super::map_host_device_oom_err(err));
+        }
+    };
+
+    let wait_stages = [vk::PipelineStageFlags::ALL_COMMANDS];
+    let submit_info = vk::SubmitInfo::default()
+        .wait_semaphores(core::slice::from_ref(&semaphore))
+        .wait_dst_stage_mask(&wait_stages);
+    if let Err(err) = unsafe {
+        self.device
+            .raw
+            .queue_submit(self.device.raw_queue, &[submit_info], fence)
+    } {
+        unsafe {
+            self.device.raw.destroy_fence(fence, None);
+            self.device.raw.destroy_semaphore(semaphore, None);
+        }
+        return Err(super::map_host_device_oom_err(err));
+    }
+
+    match unsafe {
+        self.device
+            .raw
+            .wait_for_fences(&[fence], true, timeout_ns.unwrap_or(u64::MAX))
+    } {
+        Ok(()) => {
+            unsafe {
+                self.device.raw.destroy_fence(fence, None);
+                self.device.raw.destroy_semaphore(semaphore, None);
+            }
+            Ok(true)
+        }
+        Err(vk::Result::TIMEOUT) => {
+            // Keep in-flight objects alive until signaled to avoid UB.
+            self.device
+                .pending_sync_fd_waits
+                .lock()
+                .push((fence, semaphore));
+            Ok(false)
+        }
+        Err(err) => {
+            self.device
+                .pending_sync_fd_waits
+                .lock()
+                .push((fence, semaphore));
+            Err(super::map_host_device_oom_err(err))
+        }
+    }
+}
+
+/// # Safety
+///
+/// Serialized against other `vkQueueSubmit` calls via this queue's
+/// sync-fd submit lock (VUID-vkQueueSubmit-queue-06447).
+///
+/// Signals a temporary exportable semaphore on the device queue and
+/// exports it as a Linux `sync_file` fd. The caller owns the returned fd.
+/// Requires `VK_KHR_external_semaphore_fd`.
+#[cfg(all(unix, native))]
+pub unsafe fn export_sync_fd(
+    &self,
+) -> Result<Option<std::os::unix::io::OwnedFd>, crate::DeviceError> {
+    if self.device.extension_fns.external_semaphore_fd.is_none() {
+        return Err(crate::DeviceError::Unexpected);
+    }
+    let _submit_lock = self.sync_fd_submit_lock.lock();
+
+    // Reap any previously pending waits that have since signaled.
+    self.device.reap_pending_sync_fd_waits();
+
+    let mut export_info = vk::ExportSemaphoreCreateInfo::default()
+        .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+    let create_info = vk::SemaphoreCreateInfo::default().push_next(&mut export_info);
+    let semaphore = unsafe {
+        self.device
+            .raw
+            .create_semaphore(&create_info, None)
+            .map_err(super::map_host_device_oom_err)?
+    };
+    let fence = match unsafe {
+        self.device
+            .raw
+            .create_fence(&vk::FenceCreateInfo::default(), None)
+    } {
+        Ok(fence) => fence,
+        Err(err) => {
+            unsafe { self.device.raw.destroy_semaphore(semaphore, None) };
+            return Err(super::map_host_device_oom_err(err));
+        }
+    };
+    if let Err(err) = unsafe {
+        let submit_info =
+            vk::SubmitInfo::default().signal_semaphores(core::slice::from_ref(&semaphore));
+        self.device
+            .raw
+            .queue_submit(self.device.raw_queue, &[submit_info], fence)
+    } {
+        unsafe {
+            self.device.raw.destroy_fence(fence, None);
+            self.device.raw.destroy_semaphore(semaphore, None);
+        }
+        return Err(super::map_host_device_oom_err(err));
+    }
+    // The submission is in flight, so retain both objects until signaled
+    // to avoid destroying an in-flight semaphore/fence. `None` means the
+    // semaphore was already signaled (vkGetSemaphoreFdKHR returned -1).
+    let result = unsafe { self.device.export_semaphore_sync_fd(semaphore) };
+    self.device
+        .pending_sync_fd_waits
+        .lock()
+        .push((fence, semaphore));
+    result
 }
 
 impl Drop for Queue {

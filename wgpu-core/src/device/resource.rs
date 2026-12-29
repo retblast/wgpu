@@ -13,28 +13,28 @@ use core::{
 
 use arrayvec::ArrayVec;
 use bitflags::Flags;
-use scopeguard::{guard, ScopeGuard};
+use scopeguard::{ScopeGuard, guard};
 use smallvec::SmallVec;
-use wgpu_sync::atomic::{AtomicBool, Ordering};
 use wgpu_sync::OnceCell;
+use wgpu_sync::atomic::{AtomicBool, Ordering};
 use wgt::{
-    error::WebGpuError, math::align_to, ColorWrites, DeviceLostReason, TextureFormat,
-    TextureSampleType, TextureViewDimension,
+    ColorWrites, DeviceLostReason, TextureFormat, TextureSampleType, TextureViewDimension,
+    error::WebGpuError, math::align_to,
 };
 
 #[cfg(feature = "trace")]
 use crate::device::trace::{self, IntoTrace as _};
 use crate::{
-    api_log,
+    FastHashMap, LabelHelpers, api_log,
     binding_model::{
         self, BindGroup, BindGroupLayout, BindGroupLayoutEntryError, BindGroupLayoutState,
         BindGroupState, CreateBindGroupError, CreateBindGroupLayoutError,
     },
     command, conv,
     device::{
-        bgl, create_validator, life::WaitIdleError, map_buffer, stage_compiler::StageCompiler,
         AttachmentData, BufferMapPendingClosure, DeviceLostInvocation, MapMode,
-        MissingDownlevelFlags, MissingFeatures, RenderPassContext,
+        MissingDownlevelFlags, MissingFeatures, RenderPassContext, bgl, create_validator,
+        life::WaitIdleError, map_buffer, stage_compiler::StageCompiler,
     },
     error::ErrorSink,
     hal_label,
@@ -43,9 +43,9 @@ use crate::{
         TextureInitTrackerAction,
     },
     instance::{Adapter, RequestDeviceError},
-    lock::{rank, Mutex, RwLock},
+    lock::{Mutex, RwLock, rank},
     pipeline::{
-        self, shader_module_error_into_compilation_info, ColorStateError, PassthroughInterface,
+        self, ColorStateError, PassthroughInterface, shader_module_error_into_compilation_info,
     },
     pool::ResourcePool,
     resource::{
@@ -59,11 +59,10 @@ use crate::{
     track::{BindGroupStates, DeviceTracker, TrackerIndexAllocators, UsageScope, UsageScopePool},
     validation::{self, check_color_attachment_count},
     weak_vec::WeakVec,
-    FastHashMap, LabelHelpers,
 };
 
 use super::{
-    queue::Queue, DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures, ZERO_BUFFER_SIZE,
+    DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures, ZERO_BUFFER_SIZE, queue::Queue,
 };
 
 use wgpu_sync::atomic::AtomicU64;
@@ -1852,7 +1851,9 @@ impl Device {
             unsafe { device.texture_from_dmabuf_fd_planes(fd, &hal_desc, drm_modifier, planes) }
                 .map_err(|e| DmabufImportError::Device(DeviceError::from_hal(e)))?;
         let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
-        self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::UNINITIALIZED, true)
+        // Imported in PREINITIALIZED layout: contents are valid on arrival,
+        // so track the texture as initialized in `desc.usage`, not UNINITIALIZED.
+        self.create_texture_from_hal_inner(hal_texture, desc, desc.usage, true)
             .map_err(DmabufImportError::CreateTexture)
     }
 
@@ -1892,7 +1893,9 @@ impl Device {
                 .map_err(|e| DmabufImportError::Device(DeviceError::from_hal(e)))?;
 
         let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
-        self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::UNINITIALIZED, true)
+        // Imported in PREINITIALIZED layout: contents are valid on arrival,
+        // so track the texture as initialized in `desc.usage`, not UNINITIALIZED.
+        self.create_texture_from_hal_inner(hal_texture, desc, desc.usage, true)
             .map_err(DmabufImportError::CreateTexture)
     }
 
@@ -1926,11 +1929,7 @@ impl Device {
             texture_binding_view_dimension: None,
         };
 
-        let drm_modifier = if drm_modifier == 0 {
-            None
-        } else {
-            Some(drm_modifier)
-        };
+        let drm_modifier = Self::gles_drm_modifier(drm_modifier);
 
         let hal_texture = unsafe {
             device.texture_from_dmabuf_fd(fd, &hal_desc, drm_format, drm_modifier, stride, offset)
@@ -1940,6 +1939,17 @@ impl Device {
         let hal_texture: Box<dyn hal::DynTexture> = Box::new(hal_texture);
         self.create_texture_from_hal_inner(hal_texture, desc, wgt::TextureUses::UNINITIALIZED, true)
             .map_err(DmabufImportError::CreateTexture)
+    }
+
+    /// Maps a DRM modifier for GLES import: `DRM_FORMAT_MOD_INVALID` means
+    /// no explicit modifier (implicit, `None`); `DRM_FORMAT_MOD_LINEAR`
+    /// (0) is a real modifier and stays `Some(0)`.
+    fn gles_drm_modifier(drm_modifier: u64) -> Option<u64> {
+        if hal::is_drm_format_modifier_invalid(drm_modifier) {
+            None
+        } else {
+            Some(drm_modifier)
+        }
     }
 
     /// Converts a wgpu `TextureFormat` to its little-endian DRM fourcc code
@@ -3144,7 +3154,7 @@ impl Device {
                     .ok_or(pipeline::CreateShaderModuleError::NotCompiledForBackend)?,
             },
             wgt::Backend::Noop => {
-                return Err(pipeline::CreateShaderModuleError::NotCompiledForBackend)
+                return Err(pipeline::CreateShaderModuleError::NotCompiledForBackend);
             }
             wgt::Backend::BrowserWebGpu => unreachable!(),
         };
@@ -3165,7 +3175,7 @@ impl Device {
                         log::error!("Shader error: {msg}");
                         pipeline::CreateShaderModuleError::Generation
                     }
-                })
+                });
             }
         };
 
@@ -3445,7 +3455,7 @@ impl Device {
                             return Err(CreateBindGroupLayoutError::Entry {
                                 binding: entry.binding,
                                 error: BindGroupLayoutEntryError::StorageTextureCube,
-                            })
+                            });
                         }
                         _ => (),
                     }
@@ -3676,7 +3686,7 @@ impl Device {
                     binding,
                     actual: decl.ty,
                     expected: "UniformBuffer, StorageBuffer or ReadonlyStorageBuffer",
-                })
+                });
             }
         };
 
@@ -3848,7 +3858,7 @@ impl Device {
                     binding,
                     actual: decl.ty,
                     expected: "Sampler",
-                })
+                });
             }
         }
 
@@ -6201,6 +6211,19 @@ mod dmabuf_tests {
     use super::*;
 
     #[test]
+    fn gles_drm_modifier_invalid_is_none_linear_is_some_zero() {
+        assert_eq!(Device::gles_drm_modifier(hal::DRM_FORMAT_MOD_INVALID), None);
+        assert_eq!(
+            Device::gles_drm_modifier(hal::DRM_FORMAT_MOD_LINEAR),
+            Some(0)
+        );
+        assert_eq!(
+            Device::gles_drm_modifier(0x30313233_34353637),
+            Some(0x30313233_34353637)
+        );
+    }
+
+    #[test]
     fn drm_fourcc_mapping_matches_drm_fourcc_h() {
         assert_eq!(
             Device::drm_fourcc_for_format(TextureFormat::Bgra8Unorm),
@@ -6287,11 +6310,10 @@ mod dmabuf_tests {
             validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::NV12), &[plane; 5]).is_err()
         );
         // Auxiliary modifier planes can give non-multi-planar formats >1 plane.
-        assert!(validate_dmabuf_descriptor(
-            &dmabuf_desc(TextureFormat::Rgba8Unorm),
-            &[plane, plane]
-        )
-        .is_ok());
+        assert!(
+            validate_dmabuf_descriptor(&dmabuf_desc(TextureFormat::Rgba8Unorm), &[plane, plane])
+                .is_ok()
+        );
     }
 
     #[cfg(all(unix, not(target_family = "wasm"), gles))]

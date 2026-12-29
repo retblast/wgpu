@@ -281,7 +281,7 @@ mod dynamic;
 mod validation_canary;
 
 #[cfg(feature = "validation_canary")]
-pub use validation_canary::{ValidationCanary, VALIDATION_CANARY};
+pub use validation_canary::{VALIDATION_CANARY, ValidationCanary};
 
 pub(crate) use dynamic::impl_dyn_resource;
 pub use dynamic::{
@@ -320,6 +320,18 @@ pub const MAX_BIND_GROUPS: usize = 8;
 pub const MAX_VERTEX_BUFFERS: usize = 16;
 pub const MAX_COLOR_ATTACHMENTS: usize = 8;
 pub const MAX_MIP_LEVELS: u32 = 16;
+/// `DRM_FORMAT_MOD_INVALID`: no explicit DRM format modifier.
+pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+
+/// `DRM_FORMAT_MOD_LINEAR`.
+pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+
+/// Returns `true` for `DRM_FORMAT_MOD_INVALID`, which must not be passed
+/// to an explicit-modifier create info. `DRM_FORMAT_MOD_LINEAR` (0) is a
+/// real modifier and returns `false`.
+pub fn is_drm_format_modifier_invalid(drm_modifier: u64) -> bool {
+    drm_modifier == DRM_FORMAT_MOD_INVALID
+}
 /// Size of a single occlusion/timestamp query, when copied into a buffer, in bytes.
 /// cbindgen:ignore
 pub const QUERY_SIZE: wgt::BufferAddress = 8;
@@ -571,7 +583,9 @@ pub enum SurfaceError {
     Outdated,
     #[error("Timed out waiting for a surface texture")]
     Timeout,
-    #[error("The window is occluded (e.g. minimized or behind another window). Try again once the window is no longer occluded.")]
+    #[error(
+        "The window is occluded (e.g. minimized or behind another window). Try again once the window is no longer occluded."
+    )]
     Occluded,
     #[error(transparent)]
     Device(#[from] DeviceError),
@@ -3168,6 +3182,13 @@ pub struct RayTracingPassDescriptor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drm_format_modifier_invalid_distinguished_from_linear() {
+        assert!(is_drm_format_modifier_invalid(DRM_FORMAT_MOD_INVALID));
+        assert!(!is_drm_format_modifier_invalid(DRM_FORMAT_MOD_LINEAR));
+        assert!(!is_drm_format_modifier_invalid(0x00ff_ffff_ffff_fffe));
+    }
 
     #[test]
     fn test_default_limits() {

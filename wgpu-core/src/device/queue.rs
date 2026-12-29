@@ -10,25 +10,25 @@ use core::{
 use smallvec::SmallVec;
 use thiserror::Error;
 use wgt::{
-    error::{ErrorType, WebGpuError},
     AccelerationStructureFlags,
+    error::{ErrorType, WebGpuError},
 };
 
-use super::{life::LifetimeTracker, Device};
+use super::{Device, life::LifetimeTracker};
 #[cfg(feature = "trace")]
 use crate::device::trace::{Action, IntoTrace};
 use crate::{
-    api_log,
+    FastHashMap, LabelHelpers, SubmissionIndex, api_log,
     command::{
-        validate_linear_texture_data, validate_texture_buffer_copy,
-        validate_texture_copy_dst_format, validate_texture_copy_range, ClearError,
-        CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError, CopyRange, CopySide,
-        TransferError,
+        ClearError, CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError,
+        CopyRange, CopySide, TransferError, validate_linear_texture_data,
+        validate_texture_buffer_copy, validate_texture_copy_dst_format,
+        validate_texture_copy_range,
     },
     device::{DeviceError, QueueDescriptor, WaitIdleError},
     get_lowest_common_denom, hal_label,
-    init_tracker::{has_copy_partial_init_tracker_coverage, TextureInitRange},
-    lock::{rank, Mutex, MutexGuard, RwLock, RwLockWriteGuard},
+    init_tracker::{TextureInitRange, has_copy_partial_init_tracker_coverage},
+    lock::{Mutex, MutexGuard, RwLock, RwLockWriteGuard, rank},
     ray_tracing::{BlasCompactReadyPendingClosure, CompactBlasError},
     ray_tracing_pipeline,
     resource::{
@@ -42,7 +42,6 @@ use crate::{
     scratch::ScratchBuffer,
     snatch::{SnatchGuard, Snatchable},
     track::{self, Tracker, TrackerIndex},
-    FastHashMap, LabelHelpers, SubmissionIndex,
 };
 use crate::{device::resource::CommandIndices, resource::RawResourceAccess};
 
@@ -1932,12 +1931,10 @@ impl Queue {
     ///
     /// `fd` must be a valid `sync_file` fd.
     ///
-    /// The caller must ensure no concurrent queue submission occurs on the
-    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
-    ///
     /// Waits on a Linux `sync_file` fd (Unix, Vulkan only). On success,
     /// the backend consumes `fd`; on failure, `fd` is closed. Returns
-    /// `Ok(false)` on timeout.
+    /// `Ok(false)` on timeout. Submission goes through the locked hal
+    /// `Queue` (VUID-vkQueueSubmit-queue-06447).
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub unsafe fn wait_sync_fd(
         &self,
@@ -1946,8 +1943,14 @@ impl Queue {
     ) -> Result<bool, SyncFdError> {
         #[cfg(vulkan)]
         {
-            if let Some(hal_device) = unsafe { self.device.clone().as_hal::<hal::vulkan::Api>() } {
-                return unsafe { hal_device.wait_sync_fd(fd, timeout_ns) }
+            use hal::DynResource as _;
+            if let Some(hal_queue) = self
+                .raw
+                .as_ref()
+                .as_any()
+                .downcast_ref::<hal::vulkan::Queue>()
+            {
+                return unsafe { hal_queue.wait_sync_fd(fd, timeout_ns) }
                     .map_err(|e| SyncFdError::Device(DeviceError::from_hal(e)));
             }
         }
@@ -1959,19 +1962,32 @@ impl Queue {
     ///
     /// This creates and signals a temporary semaphore on the device queue.
     ///
-    /// The caller must ensure no concurrent queue submission occurs on the
-    /// queue while calling this method (per Vulkan VUID-vkQueueSubmit-queue-06447).
-    ///
     /// Exports a Linux `sync_file` fd for queue completion (Unix, Vulkan
     /// only). The caller owns the returned fd. Requires
-    /// `VK_KHR_external_semaphore_fd`.
+    /// `VK_KHR_external_semaphore_fd`. Pending writes are flushed first so
+    /// the exported fd covers them; submission goes through the locked hal
+    /// `Queue` (VUID-vkQueueSubmit-queue-06447).
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub unsafe fn export_sync_fd(&self) -> Result<std::os::unix::io::OwnedFd, SyncFdError> {
         #[cfg(vulkan)]
         {
-            if let Some(hal_device) = unsafe { self.device.clone().as_hal::<hal::vulkan::Api>() } {
-                return unsafe { hal_device.export_sync_fd() }
-                    .map_err(|e| SyncFdError::Device(DeviceError::from_hal(e)));
+            use hal::DynResource as _;
+            if let Some(hal_queue) = self
+                .raw
+                .as_ref()
+                .as_any()
+                .downcast_ref::<hal::vulkan::Queue>()
+            {
+                self.flush_pending_writes()
+                    .map_err(|e| SyncFdError::Device(e))?;
+                return match unsafe { hal_queue.export_sync_fd() } {
+                    Ok(Some(fd)) => Ok(fd),
+                    // Already signaled: no fd is available.
+                    Ok(None) => Err(SyncFdError::Device(DeviceError::from_hal(
+                        hal::DeviceError::Unexpected,
+                    ))),
+                    Err(e) => Err(SyncFdError::Device(DeviceError::from_hal(e))),
+                };
             }
         }
         Err(SyncFdError::Unsupported)
@@ -2310,7 +2326,11 @@ impl Queue {
         let old_blas_size = blas.size_info.acceleration_structure_size;
         let new_blas_size = new_blas.size_info.acceleration_structure_size;
 
-        api_log!("CommandEncoder::compact_blas {:?} (size: {old_blas_size}) -> {:?} (size: {new_blas_size})", Arc::as_ptr(blas), Arc::as_ptr(&new_blas));
+        api_log!(
+            "CommandEncoder::compact_blas {:?} (size: {old_blas_size}) -> {:?} (size: {new_blas_size})",
+            Arc::as_ptr(blas),
+            Arc::as_ptr(&new_blas)
+        );
 
         Ok(new_blas)
     }
