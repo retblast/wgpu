@@ -1966,6 +1966,13 @@ impl Queue {
     /// `VK_KHR_external_semaphore_fd`. Pending writes are flushed first so
     /// the exported fd covers them; submission goes through the locked hal
     /// `Queue` (VUID-vkQueueSubmit-queue-06447).
+    ///
+    /// Returns `Err(SyncFdError::AlreadySignaled)` when the hal layer
+    /// reports `Ok(None)` (the export semaphore was already signaled,
+    /// `vkGetSemaphoreFdKHR` returned -1): the queue is already complete
+    /// and no fd is needed. The hal layer destroys the fence/semaphore
+    /// immediately if the fence has signaled, otherwise retains them
+    /// until signaled, so this is not a leak.
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub unsafe fn export_sync_fd(&self) -> Result<std::os::unix::io::OwnedFd, SyncFdError> {
         #[cfg(vulkan)]
@@ -1980,10 +1987,8 @@ impl Queue {
                     .map_err(|e| SyncFdError::Device(e))?;
                 return match unsafe { hal_queue.export_sync_fd() } {
                     Ok(Some(fd)) => Ok(fd),
-                    // Already signaled: no fd is available.
-                    Ok(None) => Err(SyncFdError::Device(DeviceError::from_hal(
-                        hal::DeviceError::Unexpected,
-                    ))),
+                    // Already signaled: no fd is available or needed.
+                    Ok(None) => Err(SyncFdError::AlreadySignaled),
                     Err(e) => Err(SyncFdError::Device(DeviceError::from_hal(e))),
                 };
             }
@@ -2411,6 +2416,7 @@ fn validate_command_buffer(
 #[derive(Debug)]
 pub enum SyncFdError {
     Unsupported,
+    AlreadySignaled,
     Device(DeviceError),
 }
 
@@ -2419,6 +2425,9 @@ impl core::fmt::Display for SyncFdError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Unsupported => write!(f, "sync_file fd support is unavailable on this backend"),
+            Self::AlreadySignaled => {
+                write!(f, "queue already signaled; no sync_file fd is needed")
+            }
             Self::Device(e) => write!(f, "device error: {e}"),
         }
     }
@@ -2432,7 +2441,7 @@ impl WebGpuError for SyncFdError {
     fn webgpu_error_type(&self) -> ErrorType {
         match self {
             Self::Device(e) => e.webgpu_error_type(),
-            Self::Unsupported => ErrorType::Internal,
+            Self::Unsupported | Self::AlreadySignaled => ErrorType::Internal,
         }
     }
 }

@@ -961,7 +961,11 @@ pub unsafe fn wait_sync_fd(
 ///
 /// Signals a temporary exportable semaphore on the device queue and
 /// exports it as a Linux `sync_file` fd. The caller owns the returned fd.
-/// Requires `VK_KHR_external_semaphore_fd`.
+/// Returns `Ok(None)` when the semaphore was already signaled
+/// (`vkGetSemaphoreFdKHR` returned -1): no fd is needed, and the
+/// fence/semaphore are destroyed immediately if the fence has
+/// signaled, otherwise retained until signaled. Requires
+/// `VK_KHR_external_semaphore_fd`.
 #[cfg(all(unix, native))]
 pub unsafe fn export_sync_fd(
     &self,
@@ -1007,14 +1011,40 @@ pub unsafe fn export_sync_fd(
         }
         return Err(map_host_device_oom_err(err));
     }
-    // The submission is in flight, so retain both objects until signaled
-    // to avoid destroying an in-flight semaphore/fence. `None` means the
-    // semaphore was already signaled (vkGetSemaphoreFdKHR returned -1).
+    // `None` means the semaphore was already signaled
+    // (vkGetSemaphoreFdKHR returned -1), so no fd is needed. Poll the
+    // fence with timeout 0: if it has signaled, destroy both objects
+    // immediately instead of retaining them in `pending_sync_fd_waits`.
+    // Otherwise retain them until signaled (reaped by later sync-fd
+    // calls or on device drop) to avoid destroying in-flight objects.
     let result = unsafe { self.device.export_semaphore_sync_fd(semaphore) };
-    self.device
-        .pending_sync_fd_waits
-        .lock()
-        .push((fence, semaphore));
+    match &result {
+        Ok(None) => {
+            let signaled = unsafe {
+                self.device
+                    .raw
+                    .wait_for_fences(&[fence], true, 0)
+            }
+            .is_ok();
+            if signaled {
+                unsafe {
+                    self.device.raw.destroy_fence(fence, None);
+                    self.device.raw.destroy_semaphore(semaphore, None);
+                }
+            } else {
+                self.device
+                    .pending_sync_fd_waits
+                    .lock()
+                    .push((fence, semaphore));
+            }
+        }
+        _ => {
+            self.device
+                .pending_sync_fd_waits
+                .lock()
+                .push((fence, semaphore));
+        }
+    }
     result
 }
 }
@@ -1889,6 +1919,8 @@ impl crate::Queue for Queue {
         }
 
         profiling::scope!("vkQueueSubmit");
+        #[cfg(all(unix, native))]
+        let _submit_lock = self.sync_fd_submit_lock.lock();
         unsafe {
             self.device
                 .raw
