@@ -1984,7 +1984,7 @@ impl Queue {
                 .downcast_ref::<hal::vulkan::Queue>()
             {
                 self.flush_pending_writes()
-                    .map_err(|e| SyncFdError::Device(e))?;
+                    .map_err(SyncFdError::Device)?;
                 return match unsafe { hal_queue.export_sync_fd() } {
                     Ok(Some(fd)) => Ok(fd),
                     // Already signaled: no fd is available or needed.
