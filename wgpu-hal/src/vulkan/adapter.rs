@@ -3311,6 +3311,8 @@ impl super::Adapter {
             signal_semaphores: Mutex::new(SemaphoreList::new(SemaphoreListMode::Signal)),
             wait_semaphores: Mutex::new(SemaphoreList::new(SemaphoreListMode::Wait)),
             next_submit_chain: Mutex::new(None),
+            #[cfg(all(unix, native))]
+            sync_fd_submit_lock: Mutex::new(()),
         };
 
         let allocation_sizes = AllocationSizes::from_memory_hints(memory_hints);
