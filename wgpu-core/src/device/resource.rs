@@ -1944,7 +1944,7 @@ impl Device {
     /// Maps a DRM modifier for GLES import: `DRM_FORMAT_MOD_INVALID` means
     /// no explicit modifier (implicit, `None`); `DRM_FORMAT_MOD_LINEAR`
     /// (0) is a real modifier and stays `Some(0)`.
-    #[cfg(any(gles, test))]
+    #[cfg(any(all(unix, not(target_family = "wasm"), gles), test))]
     fn gles_drm_modifier(drm_modifier: u64) -> Option<u64> {
         if hal::is_drm_format_modifier_invalid(drm_modifier) {
             None
